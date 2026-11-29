@@ -76,6 +76,9 @@ type Settings struct {
 	// هزینهٔ هر دور را کم می‌کند؛ سرویس‌دهنده‌ای که فیلد را رد کند یک‌بار
 	// ۴۰۰ می‌دهد و برای همان Provider خودکار خاموش می‌شود (promptcache.go).
 	PromptCache bool `json:"promptCache,omitempty"`
+	// ResponseLanguage زبان پاسخ قابل‌نمایش (کد ISO-639-1؛ پیش‌فرض "fa").
+	// جمله‌ی زبان پرامپت از همین ساخته می‌شود (promptenv.go) نه از رشته‌ی ثابت.
+	ResponseLanguage string `json:"responseLanguage,omitempty"`
 	// PromptCacheTouched یعنی کاربر خودش انتخاب کرده؛ «خاموشِ ذخیره‌شده»
 	// فقط وقتی معتبر است که این پرچم روشن باشد — وگرنه پیش‌فرض روشن اعمال
 	// می‌شود (تنظیمات قدیمی که این فیلد را ندارند هم خودکار روشن می‌شوند).

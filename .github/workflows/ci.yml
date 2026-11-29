@@ -122,8 +122,10 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test
-        run: go test -count=1 ./...
+      # -race روی لینوکس: رانر gcc دارد (برخلاف ماشین توسعه‌ی ویندوزی بدون
+      # کامپایلر C) — همان تضمین هم‌زمانی job ویندوز این‌جا هم اجرا می‌شود.
+      - name: go test (race)
+        run: go test -race -count=1 -timeout 20m ./...
 
       # bwrap واقعی: اجرای سندباکس با bubblewrap نصب‌شده (نه فقط cross-compile).
       # اگر runner امکان namespace ندهد تست با پیام روشن skip می‌شود.

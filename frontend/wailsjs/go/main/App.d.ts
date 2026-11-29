@@ -165,3 +165,7 @@ export function SetAutoVerify(arg1:boolean):Promise<void>;
 export function ExportDiagnosticBundle():Promise<string>;
 
 export function SetProviderAdapter(arg1:string,arg2:string,arg3:string):Promise<main.Provider>;
+
+export function ExportConversation(arg1:string,arg2:string):Promise<string>;
+
+export function SetResponseLanguage(arg1:string):Promise<void>;

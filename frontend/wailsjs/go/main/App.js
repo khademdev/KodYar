@@ -329,3 +329,11 @@ export function ExportDiagnosticBundle() {
 export function SetProviderAdapter(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetProviderAdapter'](arg1, arg2, arg3);
 }
+
+export function ExportConversation(arg1, arg2) {
+  return window['go']['main']['App']['ExportConversation'](arg1, arg2);
+}
+
+export function SetResponseLanguage(arg1) {
+  return window['go']['main']['App']['SetResponseLanguage'](arg1);
+}

@@ -119,6 +119,11 @@ func subagentToolsSentence() string {
 // سفارشی و MCP کش‌شده). باید با a.mu نگه داشته شود و هیچ I/O/exec نمی‌کند.
 func (a *App) agentSystemPromptForSettingsLocked(workspace string) string {
 	st := promptRuntimeForSettings(runtime.GOOS, a.settings)
+	if a.settings != nil {
+		// زبان پاسخ (responselanguage.go) — مقدار خام؛ نرمال‌سازی داخل
+		// languageName انجام می‌شود.
+		st.ResponseLanguage = a.settings.ResponseLanguage
+	}
 	st.ExtraTools = a.promptExtraToolsLocked()
 	return agentSystemPromptForRuntime(workspace, st)
 }

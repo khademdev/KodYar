@@ -69,7 +69,9 @@ a.checkpointMu, a.readStore.mu, a.factsCache.mu  (leaf locks — Mission 3)
    `MaxHistory` msgs, leading `tool` msgs skipped, pinned msgs re-injected,
    old tool results compacted) → spawn `streamChat` goroutine → `chat:start`.
 2. `streamChat` rounds (`0..maxRounds`, clamp 5–200 via `maxAgentRounds`
-   setting — Step 2): POST `{baseURL}/chat/completions` (SSE; dial 20s /
+   setting — Step 2): POST the endpoint of the turn's `providerAdapter`
+   (`{baseURL}/chat/completions` for OpenAI-compatible, `{baseURL}/messages`
+   for Anthropic — `provideradapter.go`; SSE; dial 20s /
    TLS 15s / response-header 90s) → per-delta `chat:delta` → accumulate
    `tool_calls` → no tools → `finishChat` (`chat:done`); tools → `chat:tool`
    per call → `execToolCtx` → `chat:tool_result` → `persistAgentRound`
@@ -450,6 +452,50 @@ failing-before/passing-after tests):
 - **Frontend panels (`usagering.js`, `activity.js`, `sidebar.js`, `composer.js`,
   `errorcapture.js`, `sandboxui.js`)** — additive readable files loaded from
   `index.html`; minified `app.js`/`modals.js`/`mock.js`/`popovers.js` stay untouched.
+
+## Provider adapters, prompt truth, language and export (1.14)
+
+- **`providerAdapter` (`provideradapter.go`)** — the agent loop no longer knows
+  any wire format. `providerAdapterFor(provider)` selects
+  `openAIAdapter` (default; `/chat/completions`, byte-identical request body to
+  the pre-1.14 code, `Authorization: Bearer`) or `anthropicAdapter` (native
+  Messages API: `system` blocks, `tool_use`/`tool_result` pairing — consecutive
+  tool results merged into one `user` message —, `thinking_delta`,
+  `input_json_delta` tool arguments, `message_delta.usage`, `stop_reason`
+  mapping to `finish_reason`, `x-api-key` + `anthropic-version`, images as
+  `source.base64`). Selection is `Provider.API` (`"openai"`/`"anthropic"`,
+  set through the bound `SetProviderAdapter`), with
+  `api.anthropic.com` auto-detection. Both adapters decode into the same
+  `streamEvent` values (`content`/`thinking`/`tool`/`usage`/`finish`/
+  `modelError`), so tool-call validation, the permission gate, the doom-loop
+  guard, partial saves, the stall watchdog and the retry policy are shared. A
+  malformed tool-call JSON is only ever assembled as text — `parseToolArgs`
+  rejects it before anything runs. `scanSSEData` is the single SSE line reader
+  (64 KB/1 MB scanner, `data:` prefix, `[DONE]`).
+- **`Provider.FallbackModel`** — optional per-provider fallback: on a
+  transient failure *before any output* (dial error, 408/409/425/429/5xx) the
+  same request is retried once with the fallback model, with one Persian
+  `chat:notice`; never more than once per turn (`fallbackEligibleStatus`).
+- **Truthful prompt (`promptenv.go`)** — `agentSystemPromptForRuntime` builds
+  the sandbox sentence from real state (`SandboxAvailable`/`SandboxEnabled`/
+  `NetworkAllowed`: AppContainer on Windows, bubblewrap on Linux, "no sandbox"
+  elsewhere) and the `Available tools:` line from the live registry
+  (`agentToolDefs` + custom `custom_*` + cached `mcp_*` names); the sub-agent
+  list comes from `subagentToolDefs`. `TestPromptSandboxSentenceMatchesState`
+  fails if the prompt claims isolation that is off, and
+  `TestPromptToolListMatchesRegistry` fails on any drift between the prompt and
+  the registry in either direction. `promptExtraToolsLocked` reads
+  `a.settings.MCPServers` directly (not `mcpEnabledConfigs`, which re-takes
+  `a.mu`) and is only called with `a.mu` held, then `a.mcp.mu` → `toolsMu`.
+- **`Settings.ResponseLanguage`** (default `fa`, `SetResponseLanguage`) — the
+  Communication/rule‑12/rule‑16 sentences come from `responseRule` and the
+  language name instead of a hard-coded Persian line; unknown codes fall back
+  to `fa`, `auto` mirrors the user's language.
+- **`ExportConversation(id, format)`** — Markdown or JSON of one conversation
+  (tool calls, args, results, thinking flags, aborted/unfinished markers),
+  passed through `scrubSecrets`; image data URLs are dropped and counted. It
+  returns the text and writes no file, so exporting never touches the
+  workspace.
 
 ## Events (backend → frontend, Wails runtime)
 
