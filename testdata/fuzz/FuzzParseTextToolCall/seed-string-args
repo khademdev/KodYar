@@ -1,0 +1,2 @@
+go test fuzz v1
+string("```kodyar-tool\n{\"name\":\"list_dir\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}\n```")

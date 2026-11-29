@@ -255,6 +255,44 @@ func FuzzCommandCompositionNeverLoosens(f *testing.F) {
 	})
 }
 
+// FuzzParseTextToolCall — تجزیه‌ی بلوک kodyar-tool (فاز ۳): بدون panic، و
+// این قرارداد امنیتی: یا خطا و «هیچ فراخوانی‌ای»، یا فراخوانی با نام غیرخالی
+// و آرگومان‌های همیشه-آبجکت-JSON. قطعی هم هست (تفاوت در خروجی = باگ).
+func FuzzParseTextToolCall(f *testing.F) {
+	f.Add("")
+	f.Add("فقط متن، بدون ابزار")
+	f.Add("```kodyar-tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.go\"}}\n```")
+	f.Add("```kodyar-tool\n{\"name\":\"x\",\"arguments\":\"{}\"}\n```\nمتن بعد")
+	f.Add("```kodyar-tool\n{not json}\n```")
+	f.Add("```kodyar-tool\n{\"name\":\"x\"}\n```\n```kodyar-tool\n{\"name\":\"y\"}\n```")
+	f.Add("```kodyar-tool\n{\"name\":\"x\",\"arguments\":[1,2]}")
+	f.Add("```KODYAR-TOOL\r\n{\"name\":\"x\"}\r\n```")
+	f.Fuzz(func(t *testing.T, in string) {
+		call1, vis1, err1 := parseTextToolCall(in)
+		call2, vis2, err2 := parseTextToolCall(in)
+		if (err1 == nil) != (err2 == nil) || call1.Function.Name != call2.Function.Name ||
+			call1.Function.Arguments != call2.Function.Arguments || vis1 != vis2 {
+			t.Fatalf("parseTextToolCall is not deterministic for %q", in)
+		}
+		if err1 != nil {
+			if call1.Function.Name != "" || call1.Function.Arguments != "" {
+				t.Fatalf("error must never produce a call: %q -> %+v", in, call1)
+			}
+			return
+		}
+		if call1.Function.Name == "" {
+			if call1.Function.Arguments != "" {
+				t.Fatalf("arguments without a tool name: %q -> %+v", in, call1)
+			}
+			return
+		}
+		var m map[string]interface{}
+		if err := json.Unmarshal([]byte(call1.Function.Arguments), &m); err != nil || m == nil {
+			t.Fatalf("arguments must be a JSON object: %q -> %q (%v)", in, call1.Function.Arguments, err)
+		}
+	})
+}
+
 // FuzzParseToolArgs — تجزیه/تبدیل آرگومان ابزار: بدون panic، نتیجه‌ی
 // موفق JSON معتبر، و قطعی.
 func FuzzParseToolArgs(f *testing.F) {

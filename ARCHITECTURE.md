@@ -497,6 +497,49 @@ failing-before/passing-after tests):
   returns the text and writes no file, so exporting never touches the
   workspace.
 
+## Tool protocol compatibility mode (1.15)
+
+- **Capability probe (`toolprotocol.go`).** `probeToolProtocol(baseURL, model)`
+  answers from an in-memory cache keyed on
+  `streamUsageProviderKey(baseURL)|lower(model)` (default: native). The first
+  request always probes natively; a 400/404/422 that `isToolsUnsupportedError`
+  recognises flips that pair to `toolProtocolText`
+  (`noteToolProtocolRejected`) and the *same* turn retries without `tools` —
+  tools are no longer dropped for such a model. A 200 that carried native tools
+  records native (`noteToolProtocolNative`), but a success never clears a text
+  verdict. The cache is process-local: a restart probes again.
+- **Text protocol.** In text mode the system prompt gets
+  `textToolProtocolPrompt`: the `TOOL PROTOCOL (compatibility mode)` header,
+  the exact block shape (a `kodyar-tool` fence followed by one JSON object),
+  the rules (at most one block per message, wait for the result, only listed
+  tools, answer normally when no tool is needed) and a compact catalog — name,
+  ≤300-rune description, ≤1 KB schema, and names only past 24 KB. It is
+  injected once per API history (`ensureTextToolProtocol`) and one Persian
+  `chat:notice` tells the user the model runs in compatibility mode.
+- **Strict parser.** `parseTextToolCall` scans line-wise for a case-insensitive
+  ```` ```kodyar-tool ```` opener closed by a bare ```` ``` ````, and rejects
+  more than one block, an unclosed block, a payload over 256 KB, invalid JSON,
+  a missing `name`, and `arguments` that are neither an object nor a string
+  holding one (`normalizeTextToolArgs`). An error returns an empty call, so
+  nothing executes, and `textToolProtocolErrorText` is sent back to the model
+  as a user message; after three rejects (or at the round cap) the turn ends
+  with a Persian error instead of looping.
+- **Same gates as native calls.** A parsed call becomes a `pendingToolCall` in
+  the normal `pend` map, so it flows through `collectToolCalls` →
+  `planToolCalls` (doom-loop guard) → `executeToolCalls`/`execToolCtx`
+  (`parseToolArgs`, `validateToolArgs`, path jail, permission modal, diff
+  review). The result returns as a `textToolResultEnvelope` user message —
+  there is no assistant `tool_calls` entry to pair a `tool` message with. The
+  round is still stored on disk in the native shape; `prepareStream` converts
+  `tool` messages to envelopes and drops `tool_calls` for text-mode pairs, so
+  resume and the next turn stay protocol-valid.
+- **Tests.** `TestParseTextToolCallTable` and `FuzzParseTextToolCall` (seeds in
+  `testdata/fuzz/FuzzParseTextToolCall`) pin the parser invariant "error ⇒ no
+  call, success ⇒ JSON-object arguments"; `TestToolsRejectionSwitchesToTextProtocol`,
+  `TestTextProtocolToolCallExecutes`, `TestTextProtocolInvalidBlockNeverExecutes`
+  and `TestTextProtocolCallGoesThroughToolGuard` drive the real `streamChat`
+  loop against a scripted model.
+
 ## Events (backend → frontend, Wails runtime)
 
 | Event | Payload (keys) | Emitted by |

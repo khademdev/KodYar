@@ -841,6 +841,13 @@ func (a *App) prepareStream(conv *Conversation, planMode bool, gitLine string) (
 		if block := a.skillsPromptBlockLocked(); block != "" {
 			systemPrompt += "\n\n" + block
 		}
+		// پروتکل متنی (فاز ۳): این (سرویس‌دهنده، مدل) tools بومی را رد کرده است؛
+		// دستورالعمل و کاتالوگِ ابزارها از همان رجیستریِ همین نوبت ساخته می‌شود.
+		if !planMode && probeToolProtocol(baseURL, model) == toolProtocolText {
+			defs := append([]toolDef{}, agentToolDefs()...)
+			defs = append(defs, a.promptToolDefsLocked()...)
+			systemPrompt += "\n\n" + textToolProtocolPrompt(defs)
+		}
 	}
 	if !a.settings.AgentMode {
 		systemPrompt += "\n\n" + chatToolsPromptBlock(strings.TrimSpace(a.settings.WorkspacePath))
@@ -905,6 +912,9 @@ func (a *App) prepareStream(conv *Conversation, planMode bool, gitLine string) (
 	// تصویر اسکرین‌شات فقط از آخرین دستهٔ نتایج ابزار و فقط برای مدل
 	// تصویری فرستاده می‌شود: تصویر قدیمی هم توکن می‌خورد و هم کهنه است.
 	visionOn := visionImagesEnabled(a.settings.VisionImages, model)
+	// پروتکل متنی (فاز ۳): تاریخچهٔ ذخیره‌شده شکل بومی دارد (assistant با
+	// tool_calls + پیام tool)؛ برای مدلِ متنی همان اطلاعات به متن تبدیل می‌شود.
+	textMode := probeToolProtocol(baseURL, model) == toolProtocolText
 	trailingToolStart := len(window)
 	for trailingToolStart > 0 && window[trailingToolStart-1].Role == "tool" {
 		trailingToolStart--
@@ -955,8 +965,19 @@ func (a *App) prepareStream(conv *Conversation, planMode bool, gitLine string) (
 					}
 				}
 			}
+			if textMode {
+				name := strings.TrimSpace(m.ToolName)
+				if name == "" {
+					name = "tool"
+				}
+				res, _ := cm.Content.(string)
+				if res == "" {
+					res = "(empty)"
+				}
+				cm = chatMessage{Role: "user", Content: textToolResultEnvelope(name, m.ToolOK, res)}
+			}
 		case "assistant":
-			if len(m.ToolCalls) > 0 {
+			if len(m.ToolCalls) > 0 && !textMode {
 				cm.ToolCalls = make([]apiToolCall, len(m.ToolCalls))
 				for j, tc := range m.ToolCalls {
 					cm.ToolCalls[j].ID = tc.ID
@@ -1284,6 +1305,12 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		tools = append(tools, mcpDefs...)
 	}
 	droppedTools := false
+	// پروتکل متنی (فاز ۳): بلوک‌های نامعتبر همین نوبت — هر خطا به مدل برمی‌گردد
+	// و سقف دارد تا حلقه‌ی بی‌پایان ممکن نباشد (toolprotocol.go).
+	textParseErrors := 0
+	// اعلان حالت سازگار: یک‌بار در نوبت، تا کاربر بداند ابزارها با پروتکل
+	// متنی اجرا می‌شوند (نه function-calling بومی).
+	textModeNotified := false
 	// آداپتر قالب API همین نوبت + قابلیت‌هایش؛ حلقه دیگر قالب سیم را نمی‌شناسد.
 	adapter := providerAdapterFor(&prov)
 	caps := adapter.Capabilities()
@@ -1474,7 +1501,22 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 			t := temperature
 			reqIn.Temperature = &t
 		}
-		if useTools && !droppedTools {
+		// ---------- پروتکل ابزار این دور (فاز ۳) ----------
+		// کاوش کش‌شدهٔ (سرویس‌دهنده، مدل): مدلی که tools بومی را رد کرده، ابزارها
+		// را با پروتکل متنی می‌گیرد. دستورالعمل همین لحظه به پرامپت سیستمیِ
+		// همین درخواست اضافه می‌شود — یک‌بار در نوبت، با همان فهرست ابزارها.
+		textMode := useTools && !droppedTools && probeToolProtocol(baseURL, model) == toolProtocolText
+		if textMode && ensureTextToolProtocol(history, tools) {
+			counter.invalidate()
+		}
+		if textMode && !textModeNotified {
+			textModeNotified = true
+			runtimeEmit(a, "chat:notice", map[string]interface{}{
+				"conversationId": convID,
+				"text":           "این مدل با «حالت سازگار» اجرا می‌شود: ابزارها با یک بلوک متنی kodyar-tool فراخوانی می‌شوند، چون function-calling بومی در دسترس نیست.",
+			})
+		}
+		if useTools && !droppedTools && !textMode {
 			reqIn.Tools = tools
 		}
 		// کش پرامپت (فاز ۲) — پیش‌فرض خاموش؛ فقط بلوک پایدار (system + آخرین
@@ -1563,6 +1605,10 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		// فقط از این لحظه (رسیدن پاسخ) سکون شمرده می‌شود — صف/تأخیر هدرها
 		// «سکون استریم» نیست و نباید درخواست را بکشد.
 		idleGuard.Arm()
+		// کاوش قابلیت (فاز ۳): مدل tools بومی را بدون ۴۰۰ پذیرفت → تثبیت کش.
+		if reqIn.Tools != nil && resp.StatusCode == http.StatusOK {
+			noteToolProtocolNative(baseURL, model)
+		}
 
 		if resp.StatusCode != http.StatusOK {
 			reason := readErrorBody(resp.Body)
@@ -1594,12 +1640,15 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 				continue
 			}
 			if useTools && !droppedTools && isToolsUnsupportedError(resp.StatusCode, reason) {
-				droppedTools = true
+				// فاز ۳: به‌جای خاموش‌کردن ابزارها، به پروتکل متنی سوئیچ می‌کنیم و
+				// نتیجه‌ی کاوش را برای این (سرویس‌دهنده، مدل) کش می‌کنیم؛ از این
+				// پس درخواست‌ها بدون tools بومی می‌روند و همان ابزارها در دسترس‌اند.
+				noteToolProtocolRejected(baseURL, model)
 				runtimeEmit(a, "chat:notice", map[string]interface{}{
 					"conversationId": convID,
-					"text":           "این مدل از فراخوانی ابزار پشتیبانی نمی‌کند؛ ادامه به‌صورت چت معمولی (بدون دسترسی به فایل‌ها) است.",
+					"text":           "این مدل فراخوانی بومی ابزار را پشتیبانی نمی‌کند؛ از حالت سازگار (پروتکل متنی kodyar-tool) استفاده می‌شود و همان ابزارها در دسترس‌اند.",
 				})
-				round-- // عقب‌نشینی دور نمی‌سوزاند — پرچم droppedTools یک‌بار در نوبت
+				round-- // سوئیچ پروتکل دور را نمی‌سوزاند و یک‌بار در نوبت است
 				continue
 			}
 			// سرریز کانتکست — بعد از چک stream_options و tools تا
@@ -1933,6 +1982,46 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 			return
 		}
 
+		// ---------- پروتکل متنی: تجزیه (فاز ۳) ----------
+		// فقط وقتی هیچ فراخوانی بومی‌ای جمع نشده؛ بلوک نامعتبر هیچ ابزاری اجرا
+		// نمی‌کند و خطا به‌عنوان پیام انگلیسی به مدل برمی‌گردد. فراخوانی معتبر
+		// در pend می‌نشیند تا از همان مسیر بومی (اعتبارسنجی، دروازه‌ی دسترسی،
+		// مودال Diff، محافظ حلقه‌ی تکرار) عبور کند.
+		if textMode && len(pend) == 0 {
+			call, _, perr := parseTextToolCall(roundContent.String())
+			if perr != nil {
+				textParseErrors++
+				if textParseErrors >= maxTextToolParseErrors || round+1 >= maxRounds {
+					a.emitTurnSummary(convID, turnID, turnRec, promptTokens, completionTokens)
+					a.emitChatError(myGen, "مدل در حالت سازگار چند بار بلوک ابزار نامعتبر فرستاد؛ هیچ ابزاری اجرا نشد. آخرین خطا: "+
+						sanitizeErrorSnippet(perr.Error(), maxSnippetRunes))
+					return
+				}
+				if v := strings.TrimSpace(visFinal); v != "" {
+					history = append(history, chatMessage{Role: "assistant", Content: v})
+				}
+				history = append(history, chatMessage{Role: "user", Content: textToolProtocolErrorText(perr)})
+				counter.invalidate()
+				runtimeEmit(a, "chat:notice", map[string]interface{}{
+					"conversationId": convID,
+					"text":           "بلوک ابزار متنی نامعتبر بود؛ خطا به مدل برگشت و هیچ ابزاری اجرا نشد.",
+				})
+				continue
+			}
+			if call.Function.Name != "" {
+				if pend == nil {
+					pend = map[int]*pendingToolCall{}
+				}
+				id := call.ID
+				if id == "" {
+					id = "call_" + randSuffix(6)
+				}
+				p := &pendingToolCall{id: id, name: call.Function.Name}
+				p.args.WriteString(call.Function.Arguments)
+				pend[0] = p
+			}
+		}
+
 		calls := collectToolCalls(pend)
 		if !useTools || droppedTools || len(calls) == 0 {
 			// ---------- تذکر راستی‌آزمایی (A.2) ----------
@@ -2046,10 +2135,17 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		}
 
 		histContent, _ := cleanAssistantContent(roundContent.String())
+		// در پروتکل متنی، tool_calls بومی در تاریخچه نمی‌نشیند (پیام tool هم
+		// نداریم)؛ بلوک kodyar-tool خودش داخل متن دستیار می‌ماند تا مدل در دور
+		// بعد و در نوبت بعد ببیند چه صدایی زده است.
+		histCalls := calls
+		if textMode {
+			histCalls = nil
+		}
 		history = append(history, chatMessage{
 			Role:      "assistant",
 			Content:   histContent,
-			ToolCalls: calls,
+			ToolCalls: histCalls,
 		})
 
 		// ---------- اجرای ابزارها ----------
@@ -2094,11 +2190,17 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 				ToolOK:     o.ok,
 				ToolMs:     o.ms,
 			})
-			history = append(history, chatMessage{
-				Role:       "tool",
-				Content:    result,
-				ToolCallID: c.ID,
-			})
+			if textMode {
+				// پروتکل متنی: نتیجه به‌صورت پیام کاربری به مدل می‌رسد (پیام tool
+				// بومی معنا ندارد چون assistant هم tool_calls ندارد).
+				history = append(history, chatMessage{Role: "user", Content: textToolResultEnvelope(c.Function.Name, o.ok, result)})
+			} else {
+				history = append(history, chatMessage{
+					Role:       "tool",
+					Content:    result,
+					ToolCallID: c.ID,
+				})
+			}
 		}
 		if len(shotURLs) > 0 {
 			// پروتکل tool فقط متن می‌پذیرد؛ PNG در یک پیام کاربریِ چندبخشی

@@ -128,6 +128,33 @@ func (a *App) agentSystemPromptForSettingsLocked(workspace string) string {
 	return agentSystemPromptForRuntime(workspace, st)
 }
 
+// promptToolDefsLocked تعریف کامل ابزارهای سفارشی و MCP (کش‌شده) را برمی‌گرداند
+// — برای کاتالوگ پروتکل متنی (فاز ۳) که علاوه بر نام به توضیح و شما نیاز دارد.
+// بدون I/O و بدون شروع سرور؛ باید با a.mu نگه داشته شود (a.mu → a.mcp.mu).
+func (a *App) promptToolDefsLocked() []toolDef {
+	if a == nil || a.settings == nil {
+		return nil
+	}
+	defs := customToolDefs(a.settings.CustomTools)
+	if len(a.settings.MCPServers) == 0 {
+		return defs
+	}
+	a.initMCPManager()
+	for _, cfg := range a.settings.MCPServers {
+		if !cfg.Enabled {
+			continue
+		}
+		c := a.mcp.client(cfg.Name)
+		if c == nil {
+			continue
+		}
+		for _, t := range c.cachedTools() {
+			defs = append(defs, mcpExposeTool(cfg.Name, t, mcpToolFullName(cfg.Name, t.Name)))
+		}
+	}
+	return defs
+}
+
 // promptExtraToolsLocked نام ابزارهای سفارشی و MCP (کش‌شده) را برای پرامپت
 // جمع می‌کند — بدون I/O و بدون شروع سرور (متصل‌نشده‌ها نامی ندارند). باید با a.mu نگه داشته شود
 // (ترتیب قفل مجاز: a.mu → a.mcp.mu → client.toolsMu).
