@@ -35,6 +35,19 @@
   بازسازی برای مدل متنی به متن تبدیل می‌شود. تست‌ها: `TestParseTextToolCallTable`،
   `FuzzParseTextToolCall` (بذر در `testdata/fuzz`) و چهار سناریوی سرتاسری
   `TestTextProtocol*`/`TestToolsRejectionSwitchesToTextProtocol`.
+- **تشخیص «ابزار پشتیبانی نمی‌شود» سخت‌گیرتر شد:** فقط عبارت‌های صریح
+  (`does not support tools`، `function calling is not enabled`،
+  `unknown parameter: tools`، …) حکم «متنی» می‌دهند. خطای ۴۰۰ِ **شمای ابزار**
+  (`schema`، `input_schema`، `function.parameters`، `is required`) یعنی درخواست
+  ما غلط بود، نه نبود قابلیت: مدل متنی نمی‌شود، دور دوباره با متن فرستاده
+  نمی‌شود و فقط دلیل خام برای بازبینی لاگ می‌شود. برای بازبینی، دو متد باند
+  اضافه شد: `ToolProtocolState()` (هر حکم با سرویس‌دهنده، مدل، حالت، دلیل و
+  زمان) و `ResetToolProtocol(providerID, model)` (پاک‌کردن یک جفت یا همه تا
+  کاوش از نو انجام شود). ترتیب تشخیص اولویت‌دار است: اول عبارت صریح بررسی
+  می‌شود، پس «tools schema is not supported by this model» هم حکم «متنی»
+  می‌دهد؛ نشانه‌های شمای ابزار فقط در نبود عبارت صریح معنا دارند و آن‌وقت
+  فقط در لاگ بازبینی دسته‌بندی می‌شوند. تست:
+  `TestUnsupportedPhraseBeatsSchemaMarkers`.
 - **زبان پاسخ قابل‌تنظیم (`Settings.ResponseLanguage`، پیش‌فرض `fa`):** قاعدهٔ
   «همیشه فارسی بنویس» از پرامپت حذف و از تنظیمات ساخته می‌شود (`en`, `ar`,
   `tr`, `de`, `fr`, `es`, `ru`, `zh`, `hi`, `auto`)؛ مقدار ناشناخته به `fa`

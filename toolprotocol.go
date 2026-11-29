@@ -25,8 +25,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ---------------------------------------------------------------- کاوش قابلیت
@@ -39,12 +42,20 @@ const (
 	toolProtocolText                       // پروتکل متنی سازگاری
 )
 
-// toolProtocolMem حافظه‌ی درون‌حافظه‌ای حالت ابزار — تا restart عمر دارد.
-// کلید = کلید نرمال‌شده‌ی سرویس‌دهنده + "|" + مدل (مدل‌های مختلف یک سرویس
-// قابلیت یکسان ندارند).
+// toolProtocolRecord یک حکم کاوش همراه با دلیلش — دلیل برای بازبینی کاربر
+// (ToolProtocolState) و لاگ ذخیره می‌شود؛ بدون آن معلوم نیست مدل چرا متنی شد.
+type toolProtocolRecord struct {
+	mode   toolProtocol
+	reason string
+	at     int64
+}
+
+// toolProtocolMem حافظه‌ی درون‌حافظه‌ای حالت ابزار — تا restart (یا
+// ResetToolProtocol) عمر دارد. کلید = کلید نرمال‌شده‌ی سرویس‌دهنده + "|" + مدل
+// (مدل‌های مختلف یک سرویس قابلیت یکسان ندارند).
 var toolProtocolMem struct {
 	mu    sync.Mutex
-	modes map[string]toolProtocol
+	modes map[string]toolProtocolRecord
 }
 
 // toolProtocolKey کلید کش برای (سرویس‌دهنده، مدل).
@@ -57,16 +68,21 @@ func probeToolProtocol(baseURL, model string) toolProtocol {
 	k := toolProtocolKey(baseURL, model)
 	toolProtocolMem.mu.Lock()
 	defer toolProtocolMem.mu.Unlock()
-	if m, ok := toolProtocolMem.modes[k]; ok {
-		return m
+	if rec, ok := toolProtocolMem.modes[k]; ok {
+		return rec.mode
 	}
 	return toolProtocolNative
 }
 
 // noteToolProtocolRejected کاوش: این سرویس‌دهنده/مدل پارامتر tools را رد کرد.
-// از این پس (تا restart) پروتکل متنی استفاده می‌شود.
-func noteToolProtocolRejected(baseURL, model string) {
-	setToolProtocol(baseURL, model, toolProtocolText)
+// از این پس (تا restart/بازبینی) پروتکل متنی استفاده می‌شود. reason متن خطای
+// سرویس‌دهنده است تا بعداً بتوان تصمیم کش را بازبینی کرد.
+func noteToolProtocolRejected(baseURL, model, reason string) {
+	setToolProtocol(baseURL, model, toolProtocolRecord{
+		mode:   toolProtocolText,
+		reason: strings.TrimSpace(reason),
+		at:     time.Now().Unix(),
+	})
 }
 
 // noteToolProtocolNative کاوش: درخواست با tools بومی موفق شد.
@@ -74,39 +90,211 @@ func noteToolProtocolNative(baseURL, model string) {
 	k := toolProtocolKey(baseURL, model)
 	toolProtocolMem.mu.Lock()
 	if toolProtocolMem.modes == nil {
-		toolProtocolMem.modes = map[string]toolProtocol{}
+		toolProtocolMem.modes = map[string]toolProtocolRecord{}
 	}
 	// «متنی» هرگز با یک موفقیت ساده پاک نمی‌شود؛ فقط ثبت بومی برای جفت تازه.
 	if _, ok := toolProtocolMem.modes[k]; !ok {
-		toolProtocolMem.modes[k] = toolProtocolNative
+		toolProtocolMem.modes[k] = toolProtocolRecord{mode: toolProtocolNative, at: time.Now().Unix()}
 	}
 	toolProtocolMem.mu.Unlock()
 }
 
-func setToolProtocol(baseURL, model string, mode toolProtocol) {
+func setToolProtocol(baseURL, model string, rec toolProtocolRecord) {
 	k := toolProtocolKey(baseURL, model)
 	toolProtocolMem.mu.Lock()
 	if toolProtocolMem.modes == nil {
-		toolProtocolMem.modes = map[string]toolProtocol{}
+		toolProtocolMem.modes = map[string]toolProtocolRecord{}
 	}
-	toolProtocolMem.modes[k] = mode
+	toolProtocolMem.modes[k] = rec
 	toolProtocolMem.mu.Unlock()
 }
 
 // resetToolProtocolMemoryForTest برای تست‌ها: حافظه را پاک و قبلی را برمی‌گرداند.
-func resetToolProtocolMemoryForTest() map[string]toolProtocol {
+func resetToolProtocolMemoryForTest() map[string]toolProtocolRecord {
 	toolProtocolMem.mu.Lock()
 	old := toolProtocolMem.modes
-	toolProtocolMem.modes = map[string]toolProtocol{}
+	toolProtocolMem.modes = map[string]toolProtocolRecord{}
 	toolProtocolMem.mu.Unlock()
 	return old
 }
 
 // restoreToolProtocolMemoryForTest مقدار قبلی را برمی‌گرداند.
-func restoreToolProtocolMemoryForTest(old map[string]toolProtocol) {
+func restoreToolProtocolMemoryForTest(old map[string]toolProtocolRecord) {
 	toolProtocolMem.mu.Lock()
 	toolProtocolMem.modes = old
 	toolProtocolMem.mu.Unlock()
+}
+
+// ---------------------------------------------------------------- بازبینی
+
+// ToolProtocolEntry یک حکم کش‌شده‌ی کاوش ابزار برای نمایش/بازبینی.
+type ToolProtocolEntry struct {
+	// Provider شناسه‌ی Provider است؛ اگر تنظیمات دیگر آن آدرس را نداشته باشد،
+	// خود baseURL نرمال‌شده می‌آید.
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	// Mode یکی از "native" یا "text" است.
+	Mode string `json:"mode"`
+	// Reason متن خطای سرویس‌دهنده که باعث حکم «متنی» شد.
+	Reason string `json:"reason,omitempty"`
+	At     int64  `json:"at,omitempty"`
+}
+
+// ToolProtocolState برای بازبینی: هر حکم کش‌شده‌ی (سرویس‌دهنده، مدل) با دلیل.
+// ترتیب پایدار (سرویس‌دهنده سپس مدل) تا خروجی قابل‌مقایسه باشد.
+func (a *App) ToolProtocolState() []ToolProtocolEntry {
+	defer a.recoverBound("ToolProtocolState")
+
+	type kv struct {
+		key string
+		rec toolProtocolRecord
+	}
+	toolProtocolMem.mu.Lock()
+	rows := make([]kv, 0, len(toolProtocolMem.modes))
+	for k, rec := range toolProtocolMem.modes {
+		rows = append(rows, kv{key: k, rec: rec})
+	}
+	toolProtocolMem.mu.Unlock()
+
+	labels := map[string]string{}
+	a.mu.Lock()
+	for _, p := range a.settings.Providers {
+		if p.ID == "" || p.BaseURL == "" {
+			continue
+		}
+		labels[streamUsageProviderKey(p.BaseURL)] = p.ID
+	}
+	a.mu.Unlock()
+
+	out := make([]ToolProtocolEntry, 0, len(rows))
+	for _, r := range rows {
+		base, model, _ := strings.Cut(r.key, "|")
+		label := base
+		if id, ok := labels[base]; ok {
+			label = id
+		}
+		mode := "native"
+		if r.rec.mode == toolProtocolText {
+			mode = "text"
+		}
+		out = append(out, ToolProtocolEntry{
+			Provider: label, Model: model, Mode: mode, Reason: r.rec.reason, At: r.rec.at,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Provider != out[j].Provider {
+			return out[i].Provider < out[j].Provider
+		}
+		return out[i].Model < out[j].Model
+	})
+	return out
+}
+
+// ResetToolProtocol حکم‌های کش‌شده را پاک می‌کند تا کاوش از نو انجام شود
+// (مثلاً بعد از ارتقای مدل یا رفع مشکل شمای ابزار). providerID خالی = همه‌ی
+// سرویس‌دهنده‌ها، model خالی = همه‌ی مدل‌های آن سرویس‌دهنده.
+func (a *App) ResetToolProtocol(providerID, model string) error {
+	defer a.recoverBound("ResetToolProtocol")
+	providerID = strings.TrimSpace(providerID)
+	model = strings.ToLower(strings.TrimSpace(model))
+	base := ""
+	if providerID != "" {
+		a.mu.Lock()
+		if p := a.findProvider(providerID); p != nil && p.BaseURL != "" {
+			base = streamUsageProviderKey(p.BaseURL)
+		}
+		a.mu.Unlock()
+		if base == "" {
+			return errors.New("Provider «" + providerID + "» پیدا نشد")
+		}
+	}
+	toolProtocolMem.mu.Lock()
+	defer toolProtocolMem.mu.Unlock()
+	for k := range toolProtocolMem.modes {
+		keyBase, keyModel, _ := strings.Cut(k, "|")
+		if base != "" && keyBase != base {
+			continue
+		}
+		if model != "" && keyModel != model {
+			continue
+		}
+		delete(toolProtocolMem.modes, k)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- تشخیص سخت‌گیرانه
+
+// toolsUnsupportedPhrases عبارت‌هایی که صریحاً می‌گویند «این مدل/سرویس‌دهنده
+// ابزار نمی‌فهمد». هر پیام دیگری — هرقدر هم به tools اشاره کند — حکم قابلیت
+// نیست (مثلاً ۴۰۰ِ شمای آرگومان‌ها یعنی درخواست ما غلط بود، نه نبود قابلیت).
+var toolsUnsupportedPhrases = []string{
+	"does not support tool", "doesn't support tool",
+	"tools are not supported", "tools is not supported", "tool is not supported",
+	"tool calling is not supported", "tool calling isn't supported", "tool calling not supported",
+	"tool use is not supported", "tool use isn't supported", "tool use not supported",
+	"function calling is not supported", "function calling isn't supported",
+	"function calling is not enabled", "function calling not enabled",
+	"function calling not supported", "function_call is not supported",
+	"no support for tool", "no support for function calling",
+	"unsupported parameter: tools", "unsupported parameter \"tools\"", "unsupported parameter 'tools'",
+	"unknown parameter: tools", "unknown parameter \"tools\"", "unknown parameter 'tools'",
+	"unrecognized request argument",
+	"not supported for this model", "not supported with this model", "not supported by this model",
+	"model does not support",
+}
+
+// toolSchemaMarkers نشانه‌ی «شمای درخواستیِ ابزار مشکل دارد». این فقط یک نشانه
+// است، نه حکم: اگر همان پیام عبارت صریح نبود قابلیت داشته باشد
+// («tools schema is not supported by this model»)، اولویت با حکم است.
+var toolSchemaMarkers = []string{
+	"schema", "input_schema", "function.parameters", "additional propert",
+	"is required", "must be", "not a valid json", "invalid tool", "invalid argument",
+}
+
+// isToolsUnsupportedError فقط وقتی درست است که سرویس‌دهنده صریحاً بگوید ابزار
+// پشتیبانی نمی‌شود. ترتیب مهم است: اول عبارت صریح بررسی می‌شود و همان حکم را
+// می‌دهد؛ نشانه‌های شمای ابزار تنها وقتی مانع می‌شوند که عبارت صریحی در کار
+// نباشد (۴۰۰ِ خالصِ شمای آرگومان‌ها یعنی درخواست ما غلط بود، نه نبود قابلیت).
+func isToolsUnsupportedError(status int, body string) bool {
+	if status != http.StatusBadRequest && status != http.StatusNotFound && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	b := strings.ToLower(body)
+	if containsAnyPhrase(b, toolsUnsupportedPhrases) {
+		return true
+	}
+	return false
+}
+
+// toolSchemaErrorHint آیا خطا (بدون حکم قابلیت) به شمای آرگومان‌ها/ابزار اشاره
+// دارد؟ فقط برای دسته‌بندی لاگ بازبینی، نه برای تغییر حالت مدل.
+func toolSchemaErrorHint(body string) bool {
+	return containsAnyPhrase(strings.ToLower(body), toolSchemaMarkers)
+}
+
+// looksLikeToolRequestError تشخیص شل برای لاگ بازبینی: خطای ۴۰۰/۴۰۴/۴۲۲ که به
+// ابزار اشاره دارد ولی حکم قابلیت نیست (مثلاً شمای خراب) — فقط برای ثبت دلیل.
+func looksLikeToolRequestError(status int, body string) bool {
+	if status != http.StatusBadRequest && status != http.StatusNotFound && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	b := strings.ToLower(body)
+	for _, k := range []string{"tools", "tool_calls", "tool_choice", "tool use", "tool calling", "function calling", "function_call"} {
+		if strings.Contains(b, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyPhrase(haystack string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(haystack, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- پروتکل متنی

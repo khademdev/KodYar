@@ -169,3 +169,7 @@ export function SetProviderAdapter(arg1:string,arg2:string,arg3:string):Promise<
 export function ExportConversation(arg1:string,arg2:string):Promise<string>;
 
 export function SetResponseLanguage(arg1:string):Promise<void>;
+
+export function ToolProtocolState():Promise<any>;
+
+export function ResetToolProtocol(arg1:string,arg2:string):Promise<void>;

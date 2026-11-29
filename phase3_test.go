@@ -96,7 +96,7 @@ func TestToolProtocolProbeCache(t *testing.T) {
 	if got := probeToolProtocol(base, "Model-A"); got != toolProtocolNative {
 		t.Fatalf("default protocol must be native, got %v", got)
 	}
-	noteToolProtocolRejected(base, "Model-A")
+	noteToolProtocolRejected(base, "Model-A", "model does not support tools")
 	// کلید نرمال‌شده: اسلش انتهایی آدرس و حروف مدل مهم نیستند.
 	if got := probeToolProtocol("https://API.Example.com/v1", "model-a"); got != toolProtocolText {
 		t.Fatalf("a rejected (provider, model) pair must be cached as text, got %v", got)
@@ -173,6 +173,152 @@ func TestEnsureTextToolProtocolInjectsOnce(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- تشخیص سخت‌گیرانه
+
+// TestIsToolsUnsupportedErrorStrict پیش از هر تغییری، هر ۴۰۰ِ مرتبط با tools
+// حکم «مدل ابزار ندارد» می‌گرفت؛ حالا فقط عبارت‌های صریح این حکم را می‌دهند و
+// خطای شمای ابزار (درخواست ما غلط بود) هیچ حکمی نیست.
+func TestIsToolsUnsupportedErrorStrict(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{name: "explicit not supported", status: 400, body: `{"error":{"message":"this model does not support tools"}}`, want: true},
+		{name: "tools are not supported", status: 400, body: `{"error":{"message":"tools are not supported for this model"}}`, want: true},
+		{name: "function calling disabled", status: 422, body: `{"error":{"message":"function calling is not enabled for this model"}}`, want: true},
+		{name: "unknown parameter tools", status: 400, body: `{"error":{"message":"Unknown parameter: tools"}}`, want: true},
+		{name: "unrecognized argument", status: 400, body: `{"error":{"message":"Unrecognized request argument supplied: tools"}}`, want: true},
+		{name: "tool_choice unsupported", status: 404, body: `{"error":{"message":"tool_choice is not supported with this model"}}`, want: true},
+		// شمای آرگومان/ابزار: درخواست ما غلط است، نه نبود قابلیت مدل.
+		{name: "openai schema error", status: 400, body: `{"error":{"message":"Invalid schema for function 'read_file': In context=('properties', 'path'), 'type' is required."}}`},
+		{name: "indexed tool schema", status: 400, body: `{"error":{"message":"tools[0].function.parameters: schema is invalid"}}`},
+		{name: "anthropic input schema", status: 400, body: `{"error":{"message":"tools.0.custom.input_schema: Input should be a valid dictionary"}}`},
+		{name: "missing required property", status: 400, body: `{"error":{"message":"tool call is missing required property 'path'"}}`},
+		{name: "tools feature under 500", status: 500, body: `{"error":{"message":"tools are not supported"}}`},
+		// عبارت صریح بر نشانه‌ی شمای ابزار اولویت دارد.
+		{name: "schema phrase with explicit refusal", status: 400, body: `{"error":{"message":"tools schema is not supported by this model"}}`, want: true},
+		{name: "input_schema phrase with explicit refusal", status: 400, body: `{"error":{"message":"tools[0].input_schema ignored: function calling is not supported here"}}`, want: true},
+		{name: "invalid temperature", status: 400, body: `{"error":{"message":"temperature is invalid"}}`},
+		{name: "no tool mention", status: 400, body: `{"error":{"message":"bad request"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isToolsUnsupportedError(tc.status, tc.body); got != tc.want {
+				t.Fatalf("isToolsUnsupportedError(%d, %q) = %v, want %v", tc.status, tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnsupportedPhraseBeatsSchemaMarkers ترتیب تشخیص: نشانهٔ شمای ابزار
+// («schema») نباید حکم صریح «پشتیبانی نمی‌شود» را خنثی کند؛ و در نبود حکم
+// صریح، همان نشانه هرگز به «متنی» تبدیل نمی‌شود.
+func TestUnsupportedPhraseBeatsSchemaMarkers(t *testing.T) {
+	refusals := []string{
+		`{"error":{"message":"tools schema is not supported by this model"}}`,
+		`{"error":{"message":"tools[0].function.parameters: schema rejected because tools are not supported"}}`,
+		`{"error":{"message":"invalid tool schema: function calling is not enabled for this model"}}`,
+		`{"error":{"message":"unknown parameter: tools (schema is required)"}}`,
+	}
+	for _, body := range refusals {
+		if !isToolsUnsupportedError(400, body) {
+			t.Fatalf("an explicit refusal must win over schema markers: %s", body)
+		}
+	}
+	schemaOnly := []string{
+		`{"error":{"message":"tools schema is invalid: 'type' is required"}}`,
+		`{"error":{"message":"tools[0].function.parameters: additional property 'x' not allowed"}}`,
+	}
+	for _, body := range schemaOnly {
+		if isToolsUnsupportedError(400, body) {
+			t.Fatalf("a schema-only error must not flip the model: %s", body)
+		}
+		if !toolSchemaErrorHint(body) {
+			t.Fatalf("a schema-only error must still be reviewable as such: %s", body)
+		}
+	}
+}
+
+// TestToolProtocolReviewAndReset راه بازبینی: حکم‌ها با دلیل و زمان نمایش داده
+// می‌شوند و می‌توان یک مدل/سرویس‌دهنده یا همه را پاک کرد.
+func TestToolProtocolReviewAndReset(t *testing.T) {
+	old := resetToolProtocolMemoryForTest()
+	t.Cleanup(func() { restoreToolProtocolMemoryForTest(old) })
+	env := newE2E(t)
+	base, model := env.model.URL(), env.app.settings.Model
+
+	noteToolProtocolRejected(base, model, "model does not support tools")
+	state := env.app.ToolProtocolState()
+	var found *ToolProtocolEntry
+	for i := range state {
+		if state[i].Model == strings.ToLower(model) {
+			found = &state[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("the text verdict must be reviewable, state=%v", state)
+	}
+	if found.Mode != "text" || found.Reason == "" || found.At == 0 {
+		t.Fatalf("entry must carry mode, reason and time, got %+v", *found)
+	}
+	if found.Provider != env.app.settings.Providers[0].ID {
+		t.Fatalf("provider label = %q, want the provider id", found.Provider)
+	}
+
+	// پاک‌کردن فقط همان مدلِ همان سرویس‌دهنده.
+	if err := env.app.ResetToolProtocol(env.app.settings.Providers[0].ID, model); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if got := probeToolProtocol(base, model); got != toolProtocolNative {
+		t.Fatalf("after reset the pair must probe natively again, got %v", got)
+	}
+
+	noteToolProtocolRejected(base, "another-model", "x")
+	if err := env.app.ResetToolProtocol("", ""); err != nil {
+		t.Fatalf("reset all: %v", err)
+	}
+	if left := env.app.ToolProtocolState(); len(left) != 0 {
+		t.Fatalf("reset all must clear every verdict, left %v", left)
+	}
+	if err := env.app.ResetToolProtocol("no-such-provider", ""); err == nil {
+		t.Fatal("an unknown provider must be reported")
+	}
+}
+
+// TestToolSchemaErrorDoesNotFlipProtocol سرتاسری: ۴۰۰ِ شمای ابزار نه همان نوبت
+// به متن سوئیچ می‌کند، نه حکمی در کش می‌گذارد؛ خطا به کاربر می‌رسد.
+func TestToolSchemaErrorDoesNotFlipProtocol(t *testing.T) {
+	withSingleAttempt(t)
+	old := resetToolProtocolMemoryForTest()
+	t.Cleanup(func() { restoreToolProtocolMemoryForTest(old) })
+
+	env := newE2E(t, scenarioStep{
+		Status:     400,
+		StatusBody: `{"error":{"message":"Invalid schema for function 'read_file': 'type' is required"}}`,
+		ReqNote:    "tool schema 400",
+	})
+	env.writeFile("a.txt", "hello")
+
+	env.send("a.txt را بخوان")
+
+	if n := env.model.count(); n != 1 {
+		t.Fatalf("a schema 400 must not be retried in text mode, got %d requests", n)
+	}
+	if got := probeToolProtocol(env.model.URL(), env.app.settings.Model); got != toolProtocolNative {
+		t.Fatalf("a schema 400 must not cache a text verdict, got %v", got)
+	}
+	for _, e := range env.app.ToolProtocolState() {
+		if e.Mode == "text" {
+			t.Fatalf("schema error left a text verdict behind: %+v", e)
+		}
+	}
+	if ev := env.lastEvent("chat:error"); ev == nil {
+		t.Fatal("the provider error must still reach the user")
+	}
+}
+
 // ---------------------------------------------------------------- سرتاسری
 
 // textToolBlock بلوک kodyar-tool برای یک فراخوانی.
@@ -191,7 +337,7 @@ func TestTextProtocolToolCallExecutes(t *testing.T) {
 		scenarioStep{Text: "بررسی می‌کنم\n" + textToolBlock("list_dir", `{"path":"."}`), ReqNote: "text tool call"},
 		scenarioStep{Text: "فایل‌ها را دیدم.", ReqNote: "final"},
 	)
-	noteToolProtocolRejected(env.model.URL(), env.app.settings.Model)
+	noteToolProtocolRejected(env.model.URL(), env.app.settings.Model, "model does not support tools")
 	env.writeFile("note.txt", "hi")
 
 	conv := env.send("چه فایلی اینجاست؟")
@@ -317,7 +463,7 @@ func TestTextProtocolInvalidBlockNeverExecutes(t *testing.T) {
 		scenarioStep{Text: textToolBlockFence + "\n" + `{"name":"read_file","arguments":` + "\n```", ReqNote: "broken block"},
 		scenarioStep{Text: "ببخشید، دوباره تلاش می‌کنم.", ReqNote: "final"},
 	)
-	noteToolProtocolRejected(env.model.URL(), env.app.settings.Model)
+	noteToolProtocolRejected(env.model.URL(), env.app.settings.Model, "model does not support tools")
 	env.writeFile("a.txt", "hello")
 
 	conv := env.send("فایل a.txt را بخوان")
@@ -367,7 +513,7 @@ func TestTextProtocolCallGoesThroughToolGuard(t *testing.T) {
 		scenarioStep{Text: "حالا داخل پوشه\n" + textToolBlock("write_file", `{"path":"made.txt","content":"ok"}`), ReqNote: "inside write"},
 		scenarioStep{Text: "تمام.", ReqNote: "final"},
 	)
-	noteToolProtocolRejected(env.model.URL(), env.app.settings.Model)
+	noteToolProtocolRejected(env.model.URL(), env.app.settings.Model, "model does not support tools")
 
 	conv := env.send("یک فایل بساز")
 

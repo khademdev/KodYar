@@ -1042,20 +1042,6 @@ func collectToolCalls(pend map[int]*pendingToolCall) []apiToolCall {
 	return out
 }
 
-// isToolsUnsupportedError تشخیص خطای «این سرویس/مدل از ابزار پشتیبانی نمی‌کند».
-func isToolsUnsupportedError(status int, body string) bool {
-	if status != http.StatusBadRequest && status != http.StatusNotFound && status != http.StatusUnprocessableEntity {
-		return false
-	}
-	b := strings.ToLower(body)
-	for _, k := range []string{"tools", "tool_calls", "tool_choice", "tool use", "tool calling", "function calling", "function_call", "functions"} {
-		if strings.Contains(b, k) {
-			return true
-		}
-	}
-	return false
-}
-
 // supportsTemperature مدل‌های استدلالی (سری o و gpt-5) فقط مقدار پیش‌فرض را می‌پذیرند.
 func supportsTemperature(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
@@ -1643,13 +1629,24 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 				// فاز ۳: به‌جای خاموش‌کردن ابزارها، به پروتکل متنی سوئیچ می‌کنیم و
 				// نتیجه‌ی کاوش را برای این (سرویس‌دهنده، مدل) کش می‌کنیم؛ از این
 				// پس درخواست‌ها بدون tools بومی می‌روند و همان ابزارها در دسترس‌اند.
-				noteToolProtocolRejected(baseURL, model)
+				noteToolProtocolRejected(baseURL, model, sanitizeErrorSnippet(reason, 240))
 				runtimeEmit(a, "chat:notice", map[string]interface{}{
 					"conversationId": convID,
 					"text":           "این مدل فراخوانی بومی ابزار را پشتیبانی نمی‌کند؛ از حالت سازگار (پروتکل متنی kodyar-tool) استفاده می‌شود و همان ابزارها در دسترس‌اند.",
 				})
 				round-- // سوئیچ پروتکل دور را نمی‌سوزاند و یک‌بار در نوبت است
 				continue
+			}
+			// ۴۰۰/۴۰۴/۴۲۲ِ ابزار که حکم قابلیت نیست (معمولاً شمای آرگومان‌ها یا
+			// پارامتری نامرتبط): مدل متنی نمی‌شود، ولی دلیل خام برای بازبینی لاگ
+			// می‌شود — وگرنه کاربر فقط «خطای ۴۰۰» می‌بیند و علت را ندارد.
+			if useTools && !droppedTools && looksLikeToolRequestError(resp.StatusCode, reason) {
+				kind := "unclassified"
+				if toolSchemaErrorHint(reason) {
+					kind = "tool schema/arguments"
+				}
+				logAppErrorFor(a, "provider", "tools request rejected without a capability verdict ("+kind+"): "+
+					sanitizeErrorSnippet(reason, 240))
 			}
 			// سرریز کانتکست — بعد از چک stream_options و tools تا
 			// خطای مربوط به آن دو، اول مسیر مخصوص خودش را بردارد.

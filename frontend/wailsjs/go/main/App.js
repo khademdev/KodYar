@@ -337,3 +337,11 @@ export function ExportConversation(arg1, arg2) {
 export function SetResponseLanguage(arg1) {
   return window['go']['main']['App']['SetResponseLanguage'](arg1);
 }
+
+export function ToolProtocolState() {
+  return window['go']['main']['App']['ToolProtocolState']();
+}
+
+export function ResetToolProtocol(arg1, arg2) {
+  return window['go']['main']['App']['ResetToolProtocol'](arg1, arg2);
+}

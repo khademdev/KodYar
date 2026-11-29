@@ -502,12 +502,26 @@ failing-before/passing-after tests):
 - **Capability probe (`toolprotocol.go`).** `probeToolProtocol(baseURL, model)`
   answers from an in-memory cache keyed on
   `streamUsageProviderKey(baseURL)|lower(model)` (default: native). The first
-  request always probes natively; a 400/404/422 that `isToolsUnsupportedError`
-  recognises flips that pair to `toolProtocolText`
-  (`noteToolProtocolRejected`) and the *same* turn retries without `tools` —
-  tools are no longer dropped for such a model. A 200 that carried native tools
-  records native (`noteToolProtocolNative`), but a success never clears a text
-  verdict. The cache is process-local: a restart probes again.
+  request always probes natively; a 400/404/422 flips that pair to
+  `toolProtocolText` (`noteToolProtocolRejected`, which stores the provider's
+  reason and time) only when it carries an explicit feature-negation phrase
+  (`does not support tools`, `function calling is not enabled`, `unknown
+  parameter: tools`, …). That phrase is checked **first**, so a message such as
+  `tools schema is not supported by this model` still counts. Schema markers
+  (`schema`, `input_schema`, `function.parameters`, `is required`, …) never
+  create a verdict on their own: such a 400 means our request was malformed, so
+  the turn does not switch and `looksLikeToolRequestError` +
+  `toolSchemaErrorHint` only log the raw reason (classified as
+  `tool schema/arguments`) for review.
+  On a flip, the *same* turn retries without `tools` — tools are no longer
+  dropped. A 200 that carried native tools records native
+  (`noteToolProtocolNative`), but a success never clears a text verdict.
+- **Reviewing verdicts.** The cache is process-local (a restart probes again)
+  and inspectable: the bound `ToolProtocolState()` returns every entry with
+  provider label, model, `native`/`text`, the stored reason and timestamp, and
+  `ResetToolProtocol(providerID, model)` deletes one pair (empty strings = all)
+  so the next turn probes again — for example after fixing a tool schema or
+  upgrading the model.
 - **Text protocol.** In text mode the system prompt gets
   `textToolProtocolPrompt`: the `TOOL PROTOCOL (compatibility mode)` header,
   the exact block shape (a `kodyar-tool` fence followed by one JSON object),
