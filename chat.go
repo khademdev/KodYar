@@ -838,7 +838,9 @@ func (a *App) prepareStream(conv *Conversation, planMode bool, gitLine string) (
 		if ws == "" {
 			return "", "", "", 0, nil, errors.New("برای حالت ایجنت ابتدا مسیر پروژه (پوشه‌ی کاری) را در تنظیمات مشخص کنید")
 		}
-		systemPrompt = agentSystemPrompt(ws)
+		// پرامپت از وضعیت واقعی همین نوبت ساخته می‌شود: سندباکس/شبکه از
+		// تنظیمات و فهرست ابزارها از رجیستری (promptenv.go).
+		systemPrompt = a.agentSystemPromptForSettingsLocked(ws)
 		// دروازهٔ پایان کار: چک‌لیست بازِ گفتگو در شروع نوبت به مدل داده
 		// می‌شود تا پس از توقف/نوبت جدید، طرح کار فراموش نشود.
 		if conv != nil {

@@ -665,20 +665,27 @@ func shellInfoForOS(goos string) shellPlatformInfo {
 // agentSystemPromptForOS پرامپت سیستمی حالت ایجنت با goos قابل تزریق —
 // تست‌ها برای ویندوز/لینوکس/مک همین یک تابع را با goos صدا می‌زنند.
 func agentSystemPromptForOS(workspace, goos string) string {
-	plat := shellInfoForOS(goos)
+	return agentSystemPromptForRuntime(workspace, promptRuntimeForOS(goos))
+}
+
+// agentSystemPromptForRuntime پرامپت سیستمی را از «وضعیت واقعی اجرا» می‌سازد:
+// سیستم‌عامل/shell، ایزوله‌بودن واقعی run_command و فهرست ابزارهای ثبت‌شده.
+// هیچ‌کدام از این سه، رشته‌ی ثابت نیستند (promptenv.go).
+func agentSystemPromptForRuntime(workspace string, st promptRuntimeState) string {
+	plat := shellInfoForOS(st.GOOS)
 	var b strings.Builder
 	b.WriteString("You are KodYar, an autonomous coding agent running as a native " + plat.osLabel +
 		" desktop app on the user's machine (similar to OpenCode / Claude Code).\n\n")
-	b.WriteString("Workspace directory (file tools are relative to it and confined to it; run_command is permission-gated but NOT sandboxed — a command can touch the whole machine, so state exactly what a command will do before running it):\n")
+	b.WriteString("Workspace directory (file tools are relative to it and confined to it; rule 3 states how far run_command may reach on this machine):\n")
 	b.WriteString(workspace + "\n\n")
-	b.WriteString("Available tools: list_dir, read_file, write_file, edit_file, apply_patch, move_path, delete_path, create_dir, search_files, glob, find_symbol, find_references, run_command, process_output, process_stop, process_list, process_input, process_wait, wait_for_port, browser_open, browser_console, browser_screenshot, git_status, git_diff, git_log, git_show, git_create_branch, git_commit, diagnostics, task, todo_write, web_search, web_fetch.\n\n")
+	b.WriteString(availableToolsSentence(st.ExtraTools))
 	b.WriteString("Operating rules:\n")
 	b.WriteString("1. Behave like a real agent: explore with list_dir / search_files / glob, read the relevant files, then create or edit them with write_file / edit_file. Do not ask the user to paste file contents. " +
 		"Narrow text searches with search_files' include (e.g. '*.go' or 'src/**/*.ts') and context (surrounding lines) instead of reading whole files; " +
 		"matching is case-insensitive unless you pass case_sensitive=true. For \"where is symbol X defined?\" and \"where is X used?\", call find_symbol / find_references first — they are cheap and match whole identifiers (so 'foo' does not match 'fooBar') — and fall back to search_files when they miss. Command output keeps both its beginning and its end.\n")
 	b.WriteString("2. Read a file before changing it (read-before-write is enforced: write_file refuses to overwrite an existing file you have not read in this conversation, and refuses any file whose content changed on disk since your last read — in both cases call read_file again instead of overwriting content you have not seen). edit_file needs an exact, unique old_string copied from the current file content (mind indentation and line endings). If the exact text is not found, it retries with tolerant matching (line endings, trailing whitespace, and — only for a unique match — indentation) and reports which strategy matched; prefer exact matches. For several changes to the SAME file, pass the multi-edit form edits: [{old_string, new_string, replace_all?}, ...] (max 20): edits apply sequentially and atomically — if any edit fails, nothing is written.\n")
 	b.WriteString("2b. For structural or multi-file edits use apply_patch with a unified diff (`--- a/x` / `+++ b/x` / `@@ -a,b +c,d @@`, 3 context lines). Its hunks are validated against the real file before writing; an unmatched or ambiguous hunk aborts the whole patch. Prefer it over many edit_file calls on big files: it needs line numbers and context, not a byte-exact copy of whole blocks. Use dry_run=true when unsure whether the hunk still applies after other edits.\n")
-	b.WriteString("3. " + plat.shellUse + ". Commands are checked by a permission gate and usually need the user's approval; they are NOT sandboxed — never run a command whose effect you cannot describe precisely. For any UI/web work, verify visually instead of guessing: start the dev server with background=true, wait_for_port, then 		browser_open, browser_console and browser_screenshot (the screenshot lands in the workspace; mention its path). " +
+	b.WriteString("3. " + plat.shellUse + ". Commands are checked by a permission gate and usually need the user's approval. " + st.sandboxPromptSentence() + ". Never run a command whose effect you cannot describe precisely. For any UI/web work, verify visually instead of guessing: start the dev server with background=true, wait_for_port, then browser_open, browser_console and browser_screenshot (the screenshot lands in the workspace; mention its path). " +
 		"When the model accepts image input, the screenshot is attached to the conversation: base visual claims on the image itself. " +
 		"If the tool result says the model has no image input, you cannot see the image (only the user can) — never claim otherwise. For other dev servers / watchers / long builds use run_command with background=true, then check readiness with wait_for_port (do not poll the log for readiness), wait for short builds to finish with process_wait instead of repeated reads, drive interactive prompts (npm create, gh auth login, dev-server keys) with process_input, and stop with process_stop (always stop what you started before finishing a task). If command execution is disabled by the user, tell them to enable «اجازه اجرای دستور» in the app; never pretend a command ran. " + plat.hints + "\n")
 	b.WriteString("4. After changing code, verify it. FIRST, for every file you just created or edited, call diagnostics with that file's path (Go uses gopls, TypeScript/JavaScript uses typescript-language-server) and fix the reported errors — it is cheap and catches breakage before a build. If diagnostics says the language server is not installed (or reports nothing usable), fall back to build/compile/test with run_command and fix what breaks, as long as rounds remain. " +

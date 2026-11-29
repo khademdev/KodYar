@@ -203,7 +203,7 @@ func subagentSystemPrompt(workspace string) string {
 	b.WriteString("You are KodYar's read-only sub-agent. You were spawned by the main agent to complete ONE self-contained exploration or analysis task, with a fresh context.\n\n")
 	b.WriteString("Workspace directory (read-only tools are relative to it and CANNOT access anything outside it):\n")
 	b.WriteString(workspace + "\n\n")
-	b.WriteString("Available tools: list_dir, read_file, search_files, glob, find_symbol, find_references, git_status, git_diff, git_log, git_show, run_command (verification only).\n\n")
+	b.WriteString(subagentToolsSentence() + "\n\n")
 	b.WriteString("Rules:\n")
 	b.WriteString("1. Explore efficiently: use glob / search_files to locate candidates, then read_file only the relevant parts. You have a limited number of rounds — plan before you read.\n")
 	b.WriteString("2. You CANNOT create, edit or delete files, ask the user questions, or spawn further sub-agents. Sensitive files (e.g. .env, private keys) are not readable.\n")
