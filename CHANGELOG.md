@@ -1,123 +1,111 @@
-## Unreleased — پرامپت راستگو، آداپتر سرویس‌دهنده، زبان پاسخ و خروجی گفتگو
+## 1.1.0 — پرامپت راستگو، آداپتر سرویس‌دهنده، پروتکل متنی ابزار و انتشار قابل‌اعتماد (۲۰۲۶-۱۱-۲۹)
 
+این نسخه سه محور را کامل می‌کند. **۱) پرامپت و ابزارها با واقعیت هم‌خوان شدند:** جملهٔ
+ایزوله‌بودن سندباکس از وضعیت واقعی ساخته می‌شود و فهرست ابزارها از رجیستری، نه رشتهٔ دستی.
+**۲) سرویس‌دهنده‌ها لایهٔ آداپتر گرفتند:** OpenAI-compatible پیش‌فرض (بدنهٔ درخواست
+بایت‌به‌بایت مثل قبل) و Anthropic Messages بومی، به‌همراه مدل جایگزین اختیاری و زبان پاسخ
+قابل‌تنظیم. **۳) مدل‌های بدون function-calling هم ابزار اجرا می‌کنند:** اگر سرویس‌دهنده
+پارامتر `tools` را رد کند، همان نوبت با پروتکل متنی `kodyar-tool` ادامه می‌یابد و ابزارها
+حذف نمی‌شوند. برای کسی که ارتقا می‌دهد شکستنی نیست: کلیدها و Providerهای فعلی
+دست‌نخورده‌اند و `Provider.API`، `Provider.FallbackModel` و `Settings.ResponseLanguage`
+اختیاری‌اند. CI هم دیگر هیچ گام بی‌صدایی ندارد و عدد نسخه در یک فایل است.
+
+### پرامپت راستگو و فهرست ابزارها
 - **پرامپت دیگر ادعای نادرست «بدون سندباکس» نمی‌کند:** جملهٔ ایزوله‌بودن
-  `run_command` از وضعیت واقعی ساخته می‌شود (سوییچ روشن/خاموش، شبکه
-  مجاز/مسدود، AppContainer ویندوز / bubblewrap لینوکس / نبود پیاده‌سازی) و
-  فهرست «Available tools» از رجیستری واقعی ابزارها (داخلی + سفارشی
-  `custom_*` + MCP کش‌شده) — نه رشتهٔ دستی. ستون تب اشتباه در قانون ۳ هم
-  اصلاح شد. تست‌های `TestPromptSandboxSentenceMatchesState` و
-  `TestPromptToolListMatchesRegistry` هر اختلاف تازه را قرمز می‌کنند.
-- **لایهٔ آداپتر سرویس‌دهنده (`provideradapter.go`):** حلقهٔ ایجنت دیگر
-  قالب سیم را نمی‌شناسد؛ آداپتر OpenAI-compatible پیش‌فرض است (بدنه/آدرس/هدر
-  بایت‌به‌بایت مثل قبل، اثبات‌شده با تست) و آداپتر بومی **Anthropic Messages**
-  اضافه شد: `system` جدا، `tool_use`/`tool_result` (ادغام نتایج ابزار در یک
-  پیام user)، `thinking_delta`، آرگومان ابزار با `input_json_delta`، usage
-  واقعی، نگاشت `stop_reason` به `finish_reason` و تصویر `source.base64`.
-  انتخاب با `Provider.API` و متد باند `SetProviderAdapter` (تشخیص خودکار
-  میزبان `api.anthropic.com` هم هست). ابزار خراب/برش‌خورده مثل قبل با
-  `parseToolArgs` رد می‌شود و هرگز اجرا نمی‌شود.
-- **مدل جایگزین اختیاری (`Provider.FallbackModel`):** وقتی درخواست **پیش از
-  هر خروجی** با خطای موقت (شبکه/۴۲۹/۵xx) شکست بخورد، یک‌بار با مدل جایگزین
-  همان Provider تلاش می‌شود و یک اعلان فارسی نمایش داده می‌شود — حداکثر یک‌بار
-  در هر نوبت.
-- **حالت سازگار ابزار برای مدل‌های بدون function-calling (`toolprotocol.go`):**
-  کاوش قابلیت برای هر جفت (سرویس‌دهنده، مدل) در حافظه کش می‌شود؛ اولین درخواست
-  همیشه بومی است و اگر سرویس‌دهنده پارامتر `tools` را با ۴۰۰ رد کند، همان نوبت
-  بدون سوختن دور به **پروتکل متنی** سوئیچ می‌کند و ابزارها دیگر حذف نمی‌شوند:
-  مدل باید در هر پیام حداکثر یک بلوک `kodyar-tool` با
-  `{"name":...,"arguments":{...}}` بفرستد. دستورالعمل و کاتالوگ فشردهٔ ابزارها
-  (نام، توضیح، شمای آرگومان، سقف حجم) به پرامپت سیستمی همان درخواست اضافه
-  می‌شود و یک اعلان فارسی «حالت سازگار» نمایش داده می‌شود. بلوک نامعتبر **هیچ
-  ابزاری اجرا نمی‌کند**: خطای انگلیسی به مدل برمی‌گردد (حداکثر ۳ بار، سپس خطای
-  فارسی) و فراخوانی معتبر از همان مسیر بومی می‌رود — `parseToolArgs`،
-  اعتبارسنجی مسیر، دروازهٔ دسترسی/مودال Diff و محافظ حلقهٔ تکرار. نتیجهٔ ابزار
-  در این حالت به‌صورت پیام کاربری به مدل می‌رسد و تاریخچهٔ ذخیره‌شده هنگام
-  بازسازی برای مدل متنی به متن تبدیل می‌شود. تست‌ها: `TestParseTextToolCallTable`،
-  `FuzzParseTextToolCall` (بذر در `testdata/fuzz`) و چهار سناریوی سرتاسری
-  `TestTextProtocol*`/`TestToolsRejectionSwitchesToTextProtocol`.
+  `run_command` از وضعیت واقعی ساخته می‌شود (سوییچ روشن/خاموش، شبکه مجاز/مسدود،
+  AppContainer ویندوز / bubblewrap لینوکس / نبود پیاده‌سازی) و فهرست
+  «Available tools» از رجیستری واقعی ابزارها (داخلی + سفارشی `custom_*` + MCP
+  کش‌شده) — نه رشتهٔ دستی. ستون تب اشتباه در قانون ۳ هم اصلاح شد. تست‌های
+  `TestPromptSandboxSentenceMatchesState` و `TestPromptToolListMatchesRegistry`
+  هر اختلاف تازه را قرمز می‌کنند.
+- پرامپت زیرایجنت هم فهرست ابزارهایش را از همان رجیستری می‌گیرد.
+
+### آداپتر سرویس‌دهنده و مدل جایگزین
+- **لایهٔ آداپتر (`provideradapter.go`):** حلقهٔ ایجنت دیگر قالب سیم را نمی‌شناسد؛
+  آداپتر OpenAI-compatible پیش‌فرض است (بدنه/آدرس/هدر بایت‌به‌بایت مثل قبل،
+  اثبات‌شده با تست) و آداپتر بومی **Anthropic Messages** اضافه شد: `system` جدا،
+  `tool_use`/`tool_result` (ادغام نتایج ابزار در یک پیام user)، `thinking_delta`،
+  آرگومان ابزار با `input_json_delta`، usage واقعی، نگاشت `stop_reason` به
+  `finish_reason` و تصویر `source.base64`. انتخاب با `Provider.API` و متد باند
+  `SetProviderAdapter` (تشخیص خودکار میزبان `api.anthropic.com` هم هست). ابزار
+  خراب/برش‌خورده مثل قبل با `parseToolArgs` رد می‌شود و هرگز اجرا نمی‌شود.
+- **مدل جایگزین اختیاری (`Provider.FallbackModel`):** وقتی درخواست **پیش از هر
+  خروجی** با خطای موقت (شبکه/۴۲۹/۵xx) شکست بخورد، یک‌بار با مدل جایگزین همان
+  Provider تلاش می‌شود و یک اعلان فارسی نمایش داده می‌شود — حداکثر یک‌بار در هر نوبت.
+
+### پروتکل متنی ابزار (حالت سازگار)
+- **حالت سازگار برای مدل‌های بدون function-calling (`toolprotocol.go`):** کاوش
+  قابلیت برای هر جفت (سرویس‌دهنده، مدل) در حافظه کش می‌شود؛ اولین درخواست همیشه
+  بومی است و اگر سرویس‌دهنده `tools` را با ۴۰۰ رد کند، همان نوبت بدون سوختن دور به
+  **پروتکل متنی** سوئیچ می‌کند و ابزارها دیگر حذف نمی‌شوند: مدل باید در هر پیام
+  حداکثر یک بلوک `kodyar-tool` با `{"name":...,"arguments":{...}}` بفرستد.
+  دستورالعمل و کاتالوگ فشردهٔ ابزارها (نام، توضیح، شمای آرگومان، سقف حجم) به
+  پرامپت سیستمی همان درخواست اضافه می‌شود و یک اعلان فارسی «حالت سازگار» نمایش
+  داده می‌شود. بلوک نامعتبر **هیچ ابزاری اجرا نمی‌کند**: خطای انگلیسی به مدل
+  برمی‌گردد (حداکثر ۳ بار، سپس خطای فارسی) و فراخوانی معتبر از همان مسیر بومی
+  می‌رود — `parseToolArgs`، اعتبارسنجی مسیر، دروازهٔ دسترسی/مودال Diff و محافظ
+  حلقهٔ تکرار. نتیجهٔ ابزار در این حالت به‌صورت پیام کاربری به مدل می‌رسد و
+  تاریخچهٔ ذخیره‌شده هنگام بازسازی برای مدل متنی به متن تبدیل می‌شود. تست‌ها:
+  `TestParseTextToolCallTable`، `FuzzParseTextToolCall` (بذر در `testdata/fuzz`)
+  و چهار سناریوی سرتاسری `TestTextProtocol*`/`TestToolsRejectionSwitchesToTextProtocol`.
 - **تشخیص «ابزار پشتیبانی نمی‌شود» سخت‌گیرتر شد:** فقط عبارت‌های صریح
   (`does not support tools`، `function calling is not enabled`،
-  `unknown parameter: tools`، …) حکم «متنی» می‌دهند. خطای ۴۰۰ِ **شمای ابزار**
-  (`schema`، `input_schema`، `function.parameters`، `is required`) یعنی درخواست
-  ما غلط بود، نه نبود قابلیت: مدل متنی نمی‌شود، دور دوباره با متن فرستاده
-  نمی‌شود و فقط دلیل خام برای بازبینی لاگ می‌شود. برای بازبینی، دو متد باند
-  اضافه شد: `ToolProtocolState()` (هر حکم با سرویس‌دهنده، مدل، حالت، دلیل و
-  زمان) و `ResetToolProtocol(providerID, model)` (پاک‌کردن یک جفت یا همه تا
-  کاوش از نو انجام شود). ترتیب تشخیص اولویت‌دار است: اول عبارت صریح بررسی
-  می‌شود، پس «tools schema is not supported by this model» هم حکم «متنی»
-  می‌دهد؛ نشانه‌های شمای ابزار فقط در نبود عبارت صریح معنا دارند و آن‌وقت
-  فقط در لاگ بازبینی دسته‌بندی می‌شوند. تست:
-  `TestUnsupportedPhraseBeatsSchemaMarkers`.
+  `unknown parameter: tools`، …) حکم «متنی» می‌دهند و **اولویت** با همین عبارت
+  است، پس «tools schema is not supported by this model» هم حکم می‌دهد. خطای ۴۰۰ِ
+  **شمای ابزار** (`schema`، `input_schema`، `function.parameters`، `is required`)
+  یعنی درخواست ما غلط بود، نه نبود قابلیت: مدل متنی نمی‌شود، دور دوباره با متن
+  فرستاده نمی‌شود و دلیل خام فقط برای بازبینی لاگ می‌شود. برای بازبینی دو متد باند
+  اضافه شد: `ToolProtocolState()` (هر حکم با سرویس‌دهنده، مدل، حالت، دلیل و زمان)
+  و `ResetToolProtocol(providerID, model)` (پاک‌کردن یک جفت یا همه تا کاوش از نو
+  انجام شود). تست: `TestUnsupportedPhraseBeatsSchemaMarkers`.
+
+### ویژگی‌های محصول
 - **زبان پاسخ قابل‌تنظیم (`Settings.ResponseLanguage`، پیش‌فرض `fa`):** قاعدهٔ
-  «همیشه فارسی بنویس» از پرامپت حذف و از تنظیمات ساخته می‌شود (`en`, `ar`,
-  `tr`, `de`, `fr`, `es`, `ru`, `zh`, `hi`, `auto`)؛ مقدار ناشناخته به `fa`
-  برمی‌گردد. متد باند `SetResponseLanguage`.
+  «همیشه فارسی بنویس» از پرامپت حذف و از تنظیمات ساخته می‌شود (`en`, `ar`, `tr`,
+  `de`, `fr`, `es`, `ru`, `zh`, `hi`, `auto`)؛ مقدار ناشناخته به `fa` برمی‌گردد.
+  متد باند `SetResponseLanguage`.
 - **خروجی گفتگو (`ExportConversation`):** Markdown یا JSON از یک گفتگو با
   آرگومان/نتیجهٔ ابزارها، علامت «متوقف شد»/«ناتمام» و **پاک‌سازی رازها** با
-  `scrubSecrets`؛ دادهٔ تصویر (data URL) حذف و فقط تعدادش ذکر می‌شود. هیچ
-  فایلی روی دیسک نوشته نمی‌شود (متنی برمی‌گردد برای ذخیره توسط UI).
-- **CI لینوکس با `-race`:** جاب `linux` حالا `go test -race` اجرا می‌کند
-  (رانر gcc دارد؛ ماشین توسعهٔ ویندوزی بدون کامپایلر C نمی‌تواند).
+  `scrubSecrets`؛ دادهٔ تصویر (data URL) حذف و فقط تعدادش ذکر می‌شود. هیچ فایلی
+  روی دیسک نوشته نمی‌شود (متنی برمی‌گردد برای ذخیره توسط UI).
 
-## Unreleased — سندباکس واقعاً در CI سنجیده می‌شود
-
+### CI، امنیت ساخت و انتشار
+- **CI لینوکس با `-race`:** جاب `linux` حالا `go test -race` اجرا می‌کند (رانر gcc
+  دارد؛ ماشین توسعهٔ ویندوزی بدون کامپایلر C نمی‌تواند).
 - **مجوز NUL اجباری:** مرحلهٔ `grant-sandbox-nul.ps1` در CI دیگر
   `continue-on-error` نیست؛ اگر مجوز ثبت نشود job قرمز می‌شود.
-- **بیلد ویندوزی اجباری:** job `windows-build` در CI دیگر
-  `continue-on-error` ندارد؛ شکست بیلد یا چک exe، CI را قرمز می‌کند و تست
-  `TestCIHasNoSilentSteps` برگشتن آن را می‌گیرد.
-- **بدون هیچ گام بی‌صدایی:** job `browser-smoke` (تست دود فرانت با Playwright)
-  هم اجباری شد؛ `continue-on-error` دیگر در هیچ جای CI نیست و
-  `TestCIHasNoSilentSteps` استثنا ندارد.
-- **نصب قطعی تست مرورگری:** job بلاک‌کنندهٔ `browser-smoke` با `npm ci` از
-  `frontend/tests/package-lock.json` کامیت‌شده نصب می‌کند — نسخهٔ Playwright
-  روی `1.49.1` قفل شد (نه شناور) و هر بستهٔ lockfile با `resolved`/`integrity`
-  امضا شده — و کش npm در `setup-node` با `cache-dependency-path` روی همان
-  lockfile کلید می‌خورد. ورودی وابستگی اختیاری macOS (`fsevents`) در lockfile
-  نگه داشته شد چون نبودش `npm ci` را روی هر پلتفرمی قرمز می‌کند.
-  `TestBrowserSmokeInstallsFromLockfile` برگشتن به `npm install` یا حذف آن
-  ورودی را می‌گیرد.
+- **بیلد ویندوزی اجباری:** job `windows-build` در CI دیگر `continue-on-error` ندارد؛
+  شکست بیلد یا چک exe، CI را قرمز می‌کند و تست `TestCIHasNoSilentSteps` برگشتن آن
+  را می‌گیرد.
+- **بدون هیچ گام بی‌صدایی:** job `browser-smoke` (تست دود فرانت با Playwright) هم
+  اجباری شد؛ `continue-on-error` دیگر در هیچ جای CI نیست.
+- **نصب قطعی تست مرورگری:** `browser-smoke` با `npm ci` از
+  `frontend/tests/package-lock.json` کامیت‌شده نصب می‌کند — نسخهٔ Playwright روی
+  `1.49.1` قفل شد و کش npm در `setup-node` با `cache-dependency-path` روی همان
+  lockfile کلید می‌خورد. `TestBrowserSmokeInstallsFromLockfile` برگشتن به
+  `npm install` یا حذف ورودی `fsevents` را می‌گیرد.
 - **کش مرورگر Playwright:** پوشهٔ `~/.cache/ms-playwright` با کلید
-  `playwright-chromium-<os>-<نسخهٔ Playwright>` کش می‌شود (نسخه از lockfile
-  خوانده می‌شود) تا هر push دوباره کرومیوم ~۱۰۰ مگابایتی را دانلود نکند.
-  پیش از نصب، وجود مرورگر در کش بازیابی‌شده چاپ می‌شود تا hit بودن کش در
-  لاگ قابل بررسی باشد.
-- **بدون skip محیطی:** با `KODYAR_EXPECT_NUL_GRANTED=1` تست‌های سندباکس
-  (پروب NUL، `go version` داخل AppContainer و زنجیرهٔ git+go) به‌جای
-  skip شکست می‌دهند؛ تست `TestCISandboxNulGrantIsEnforced` برگشتن این
-  تنظیمات را در CI می‌گیرد.
-- **اسکریپت همگام‌سازی نسخه:** `scripts/set-version.sh X.Y.Z` در یک قدم
-  `VERSION`، `wails.json` (`productVersion`) و `frontend/tests/package.json`
-  را همگام و `package-lock.json` را با npm بازسازی می‌کند؛ شمارهٔ نسخه دیگر
-  دستی در سه فایل عوض نمی‌شود و عدد نامعتبر را با کد خروج ۲ رد می‌کند.
-- **نسخهٔ تک‌منبع برای پکیج تست مرورگری:** `frontend/tests/package.json`
-  عدد `1.0.6` را در برابر `VERSION = 1.0.5` نگه داشته بود؛ به `1.0.5` هم‌تراز
-  شد و `TestVersionSingleSource` حالا نسخهٔ `package.json` و هر دو جای
-  `package-lock.json` (بالای فایل و ریشهٔ `packages`) را با `VERSION` مقایسه
-  می‌کند.
-- **fsevents قطعی به‌جای ورودی دستی:** `fsevents@2.3.2` در
-  `frontend/tests/package.json` به‌عنوان `optionalDependencies` اعلام شد،
-  پس npm آن را در هر بازسازی lockfile (حتی روی ویندوز) خودش می‌نویسد و
-  `npm ci` دیگر با «Missing: fsevents@ from lock file» شکست نمی‌خورد.
-  بازسازی از صفر روی ویندوز خروجی بی‌تبه‌بایت یکسان می‌دهد و
-  `TestSmokeLockfileFseventsIsDeterministic` اعلام در `package.json`، ثبت
-  در ریشهٔ lockfile و وجود `resolved`/`integrity` را می‌پاید.
-- **اکشن‌های سازگار با Node 24:** همهٔ اکشن‌های CI و انتشار روی اولین نسخهٔ
-  node24 خود پین شدند — `actions/setup-node@v5.0.0` و `actions/cache@v5.0.0`
-  در job `browser-smoke`، و `actions/setup-go@v6.2.0` و
-  `actions/upload-artifact@v6.0.0` در بقیهٔ jobها و در `release.yml` (در
-  `setup-go` شمارهٔ major کافی نبود: خود `v6.0.0` هم هنوز `node20` اعلام
-  می‌کرد و فقط از `v6.2.0` روی `node24` رفت)؛ نسخه‌های
-  قدیمی با هشدار «Node.js 20 is deprecated» تنها به زور روی Node 24 اجرا
-  می‌شدند. `TestCIUsesNode24ActionRuntimes` هر دو workflow را می‌پاید و
-  برگشتن به نسخهٔ node20 را قرمز می‌کند. کش npm
-  (`cache-dependency-path`) و کش مرورگر (`~/.cache/ms-playwright`) بدون
-  تغییر کلید باقی ماندند.
-- **ترتیب اعتبارسنجی ابزارهای مرورگر:** `browser_console` و
-  `browser_screenshot` اول آدرس را بررسی می‌کنند و بعد مرورگر را بالا
-  می‌آورند؛ قبلاً `browserEnsure` جلوتر بود و روی ماشینی بدون کروم/اج خطای
-  «مرورگری پیدا نشد» به‌جای رد صریح `file:`/`javascript:` برمی‌گشت
-  (`TestBrowserToolsRejectNonHTTP`).
+  `playwright-chromium-<os>-<نسخهٔ Playwright>` کش می‌شود (نسخه از lockfile خوانده
+  می‌شود) تا هر push دوباره کرومیوم ~۱۰۰ مگابایتی را دانلود نکند؛ پیش از نصب،
+  وجود مرورگر در کش بازیابی‌شده چاپ می‌شود.
+- **بدون skip محیطی:** با `KODYAR_EXPECT_NUL_GRANTED=1` تست‌های سندباکس (پروب NUL،
+  `go version` داخل AppContainer و زنجیرهٔ git+go) به‌جای skip شکست می‌دهند؛
+  `TestCISandboxNulGrantIsEnforced` برگشتن این تنظیمات را می‌گیرد.
+- **اسکریپت همگام‌سازی نسخه:** `scripts/set-version.sh X.Y.Z` در یک قدم `VERSION`،
+  `wails.json` (`productVersion`) و `frontend/tests/package.json` را همگام و
+  `package-lock.json` را با npm بازسازی می‌کند؛ عدد نامعتبر را با کد خروج ۲ رد می‌کند.
+- **نسخهٔ تک‌منبع:** `TestVersionSingleSource` نسخهٔ `package.json` و هر دو جای
+  `package-lock.json` (بالای فایل و ریشهٔ `packages`) را با `VERSION` مقایسه می‌کند و
+  `TestVersionMatchesChangelog` سرفصل همین نسخه را در CHANGELOG می‌پاید.
+  `fsevents@2.3.2` هم به‌عنوان `optionalDependencies` اعلام شد تا بازسازی lockfile
+  روی هر پلتفرمی قطعی بماند (`TestSmokeLockfileFseventsIsDeterministic`).
+- **اکشن‌های سازگار با Node 24:** همهٔ اکشن‌های CI و انتشار روی اولین نسخهٔ node24
+  پین شدند (`actions/setup-node@v5.0.0`، `actions/cache@v5.0.0`،
+  `actions/setup-go@v6.2.0`، `actions/upload-artifact@v6.0.0`)؛
+  `TestCIUsesNode24ActionRuntimes` برگشتن به نسخهٔ node20 را قرمز می‌کند.
+- **ترتیب اعتبارسنجی ابزارهای مرورگر:** `browser_console` و `browser_screenshot`
+  اول آدرس را بررسی می‌کنند و بعد مرورگر را بالا می‌آورند تا روی ماشینی بدون
+  کروم/اج، ردِ صریح `file:`/`javascript:` برگردد (`TestBrowserToolsRejectNonHTTP`).
 
 ## 1.0.5 — چکسام SHA256 برای باینری منتشرشده (۲۰۲۶-۱۱-۲۴)
 
