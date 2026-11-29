@@ -271,6 +271,19 @@ func (a *App) SaveProvider(p Provider, apiKey string) (Provider, error) {
 	if p.Color == "" {
 		p.Color = "#7c6cf0"
 	}
+	// نوع قالب API: مقدار خالی یعنی «سازگار با OpenAI» (پیش‌فرض)؛ مقدار
+	// ناشناخته پیش از هر تماس شبکه‌ای رد می‌شود (provideradapter.go).
+	if strings.TrimSpace(p.API) != "" {
+		norm, aerr := normalizeProviderAPIType(p.API)
+		if aerr != nil {
+			return Provider{}, errors.New(aerr.Error())
+		}
+		p.API = norm
+	}
+	p.FallbackModel = strings.TrimSpace(p.FallbackModel)
+	if len([]rune(p.FallbackModel)) > 120 {
+		return Provider{}, errors.New("نام مدل جایگزین بیش از حد بلند است")
+	}
 
 	key := strings.TrimSpace(apiKey)
 	if key == "-" {
@@ -290,6 +303,13 @@ func (a *App) SaveProvider(p Provider, apiKey string) (Provider, error) {
 		snapshot := *cur
 		snapshot.Models = append([]string(nil), cur.Models...)
 		prev = &snapshot
+		// فیلدهای تازه‌ای که فرم قدیمی نمی‌فرستد، با ویرایش پاک نمی‌شوند.
+		if p.API == "" {
+			p.API = cur.API
+		}
+		if p.FallbackModel == "" {
+			p.FallbackModel = cur.FallbackModel
+		}
 		if key == "" && !cur.NoKey {
 			key = a.decryptKey(p.ID)
 		}
@@ -391,6 +411,42 @@ func (a *App) SaveProvider(p Provider, apiKey string) (Provider, error) {
 		return Provider{}, err
 	}
 	return p, nil
+}
+
+// SetProviderAdapter نوع قالب API و مدل جایگزین یک Provider را ذخیره می‌کند
+// (provideradapter.go). api: "openai" (یا خالی) / "anthropic"؛
+// fallbackModel: خالی = بدون جایگزین. روی Provider موجود اثر می‌گذارد و
+// کلید/آدرس/فهرست مدل‌ها را دست نمی‌زند.
+func (a *App) SetProviderAdapter(id, api, fallbackModel string) (Provider, error) {
+	defer a.recoverBound("SetProviderAdapter")
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Provider{}, errors.New("شناسه‌ی Provider لازم است")
+	}
+	kind, err := normalizeProviderAPIType(api)
+	if err != nil {
+		return Provider{}, errors.New(err.Error())
+	}
+	fallbackModel = strings.TrimSpace(fallbackModel)
+	if len([]rune(fallbackModel)) > 120 {
+		return Provider{}, errors.New("نام مدل جایگزین بیش از حد بلند است")
+	}
+	a.mu.Lock()
+	p := a.findProvider(id)
+	if p == nil {
+		a.mu.Unlock()
+		return Provider{}, errors.New("Provider پیدا نشد")
+	}
+	p.API = kind
+	p.FallbackModel = fallbackModel
+	out := *p
+	out.Models = append([]string(nil), p.Models...)
+	err = a.saveSettings()
+	a.mu.Unlock()
+	if err != nil {
+		return Provider{}, err
+	}
+	return out, nil
 }
 
 // DeleteProvider یک Provider را حذف می‌کند. حذف آخرین Provider هم مجاز است

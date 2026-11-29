@@ -66,6 +66,8 @@ export namespace main {
 		models: string[];
 		contextWindow: number;
 		noKey: boolean;
+		api?: string;
+		fallbackModel?: string;
 	}
 
 	export class CustomTool {

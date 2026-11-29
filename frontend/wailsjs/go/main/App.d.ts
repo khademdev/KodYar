@@ -163,3 +163,5 @@ export function GetLastTurnTiming():Promise<any>;
 export function SetAutoVerify(arg1:boolean):Promise<void>;
 
 export function ExportDiagnosticBundle():Promise<string>;
+
+export function SetProviderAdapter(arg1:string,arg2:string,arg3:string):Promise<main.Provider>;

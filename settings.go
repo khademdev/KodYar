@@ -41,6 +41,14 @@ type Provider struct {
 	Models        []string `json:"models"`
 	ContextWindow int      `json:"contextWindow"`
 	NoKey         bool     `json:"noKey"`
+	// API نوع قالب API: خالی یا "openai" = سازگار با /chat/completions؛
+	// "anthropic" = Messages API بومی (provideradapter.go). میزبان
+	// api.anthropic.com بدون تنظیم صریح هم آداپتر Anthropic می‌گیرد.
+	API string `json:"api,omitempty"`
+	// FallbackModel مدل جایگزین اختیاری همان Provider (همان کلید/سرویس):
+	// اگر درخواست پیش از هر خروجی با خطای موقت (شبکه/۴۲۹/۵xx) شکست بخورد،
+	// یک‌بار با این مدل تلاش می‌شود و اعلان فارسی نشان داده می‌شود.
+	FallbackModel string `json:"fallbackModel,omitempty"`
 }
 
 // CustomTool ابزار سفارشی تعریف‌شده توسط کاربر (اجرا با shell در workspace).

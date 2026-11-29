@@ -325,3 +325,7 @@ export function SetAutoVerify(arg1) {
 export function ExportDiagnosticBundle() {
   return window['go']['main']['App']['ExportDiagnosticBundle']();
 }
+
+export function SetProviderAdapter(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetProviderAdapter'](arg1, arg2, arg3);
+}

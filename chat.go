@@ -6,7 +6,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -311,33 +310,17 @@ type genState struct {
 //
 // خطای مدل (chunk.Error) در onChunk مدیریت می‌شود چون رفتار دو فراخواننده
 // متفاوت است (ذخیره‌ی جزئی + رویداد UI در برابر فقط پیام خطا).
+// پیاده‌سازی اسکن خطوط به scanSSEData سپرده شده است (provideradapter.go) تا
+// آداپتر OpenAI و Anthropic دقیقاً یک اسکنر داشته باشند؛ رفتار این تابع
+// تغییری نکرده (data:، [DONE]، JSON نامعتبر → نادیده، لغو ctx).
 func readSSEChunks(ctx context.Context, r io.Reader, onChunk func(sseChunk) (stop bool)) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			return nil
-		}
+	return scanSSEData(ctx, r, func(data string) bool {
 		var chunk sseChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return false
 		}
-		if onChunk != nil && onChunk(chunk) {
-			return nil
-		}
-	}
-	return scanner.Err()
+		return onChunk != nil && onChunk(chunk)
+	})
 }
 
 // streamReadErrorText متن خطای خواندن بدنهٔ استریم را فارسی و قابل‌اقدام
@@ -1260,6 +1243,13 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		useTools = allowTools
 	}
 	customTools := copyCustomTools(a.settings.CustomTools)
+	// Provider همین نوبت (کپی) — آداپتر قالب API (provideradapter.go) و مدل
+	// جایگزین اختیاری از همین‌جا می‌آیند؛ زیر a.mu خوانده می‌شود و بیرون از
+	// قفل استفاده می‌شود.
+	prov := Provider{}
+	if p := a.findProvider(a.settings.Provider); p != nil {
+		prov = *p
+	}
 	maxTokens := a.settings.MaxTokens
 	thinkingEffort := normalizeThinkingEffort(a.settings.ThinkingEffort)
 	// سقف دورهای ابزار — تنظیم قابل‌تغییر کاربر (پیش‌فرض ۲۵، محدوده‌ی ۵ تا ۲۰۰)؛
@@ -1294,6 +1284,28 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		tools = append(tools, mcpDefs...)
 	}
 	droppedTools := false
+	// آداپتر قالب API همین نوبت + قابلیت‌هایش؛ حلقه دیگر قالب سیم را نمی‌شناسد.
+	adapter := providerAdapterFor(&prov)
+	caps := adapter.Capabilities()
+	// مدل جایگزین (اختیاری، همان Provider/کلید): وقتی درخواست پیش از هر
+	// خروجی با خطای موقت شکست بخورد یک‌بار با مدل جایگزین تلاش می‌شود —
+	// حداکثر یک‌بار در هر نوبت، با اعلان فارسی.
+	fallbackModel := strings.TrimSpace(prov.FallbackModel)
+	fallbackUsed := false
+	switchToFallback := func() bool {
+		if fallbackUsed || fallbackModel == "" || fallbackModel == model {
+			return false
+		}
+		fallbackUsed = true
+		prev := model
+		model = fallbackModel
+		logAppErrorFor(a, "provider", "fallback model: "+prev+" -> "+fallbackModel)
+		runtimeEmit(a, "chat:notice", map[string]interface{}{
+			"conversationId": convID,
+			"text":           "مدل «" + prev + "» پاسخ نداد؛ همین درخواست یک‌بار با مدل جایگزین «" + fallbackModel + "» تلاش می‌شود.",
+		})
+		return true
+	}
 
 	// آزادسازی منابع: حتی در پایان طبیعی، cancel باید صدا زده شود.
 	// (go vet: lostcancel — بدون این فراخوانی، درخت context هر پاسخ تا خروج
@@ -1447,37 +1459,44 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 			}
 		}
 
-		reqBody := chatRequest{Model: model, Messages: history, Stream: true}
-		if maxTokens > 0 {
-			reqBody.MaxTokens = maxTokens
-		}
+		// درخواست از لایه‌ی آداپتر ساخته می‌شود (provideradapter.go): آداپتر
+		// OpenAI-compatible پیش‌فرض است و بدنه/آدرس/هدرها مثل قبل‌اند؛ آداپتر
+		// Anthropic همین ورودی عمومی را به Messages API تبدیل می‌کند.
+		reqIn := adapterRequest{Model: model, Messages: history, Stream: true, MaxTokens: maxTokens}
 		// «میزان فکر کردن» — پیش‌فرض low تا استدلال اضافی توکن نسوزاند؛
 		// Provider ناشناس یک‌بار ۴۰۰ می‌دهد و بعد از آن پارامتر حذف می‌شود.
-		if e := thinkingEffortForProvider(thinkingEffort, baseURL); e != "" {
-			reqBody.ReasoningEffort = e
+		if caps.ReasoningEffort {
+			if e := thinkingEffortForProvider(thinkingEffort, baseURL); e != "" {
+				reqIn.ReasoningEffort = e
+			}
 		}
 		if supportsTemperature(model) {
 			t := temperature
-			reqBody.Temperature = &t
+			reqIn.Temperature = &t
 		}
 		if useTools && !droppedTools {
-			reqBody.Tools = tools
+			reqIn.Tools = tools
 		}
 		// کش پرامپت (فاز ۲) — پیش‌فرض خاموش؛ فقط بلوک پایدار (system + آخرین
 		// tool) نشانه می‌خورد و نشانه روی کپی می‌نشیند. اگر سرویس‌دهنده آن را
 		// رد کند، پایین‌تر یک‌بار بدون آن تلاش می‌شود و در حافظه علامت می‌خورد.
 		cacheHints := false
-		if a.promptCacheEnabled() && providerSupportsPromptCache(baseURL) {
-			reqBody, cacheHints = withPromptCacheHints(reqBody)
+		if caps.PromptCache && a.promptCacheEnabled() && providerSupportsPromptCache(baseURL) {
+			reqIn.CacheControl = true
+			cacheHints = true
 		}
 		timing.noteCacheHints(cacheHints)
 		// توکن‌های واقعی از سرویس‌دهنده (آخرین chunk استریم). اگر Provider این
 		// پارامتر را نشناسد، dialStream خطای ۴۰۰ را برمی‌گرداند و پایین‌تر یک‌بار
 		// بدون آن تلاش می‌شود؛ حافظه‌ی per-provider در toolguard.go است.
-		if providerSupportsStreamUsage(baseURL) {
-			reqBody.StreamOptions = &chatStreamOptions{IncludeUsage: true}
+		if caps.StreamUsage && providerSupportsStreamUsage(baseURL) {
+			reqIn.StreamOptions = &chatStreamOptions{IncludeUsage: true}
 		}
-		body, _ := json.Marshal(reqBody)
+		body, berr := adapter.BuildRequest(reqIn)
+		if berr != nil {
+			a.emitChatError(myGen, "ساخت درخواست ناموفق بود: "+sanitizeErrorSnippet(berr.Error(), maxSnippetRunes))
+			return
+		}
 		// فاز اتصال با تلاش مجدد: هر تلاش یک Request تازه (بدنه‌ی مصرف‌شدنی است).
 		// فقط قبل از خواندن نخستین بایت SSE تلاش مجدد می‌شود؛ پس از آن هر
 		// شکستی مسیر savePartial/abort فعلی خودش را دارد (بدون دوباره‌کاری).
@@ -1487,14 +1506,13 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		roundStart := time.Now()
 		idleGuard, reqCtx := newStreamIdleGuard(ctx, streamIdleTimeout)
 		resp, err := a.dialStream(reqCtx, func() (*http.Request, error) {
-			req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/chat/completions", bytes.NewReader(body))
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, adapter.Endpoint(baseURL), bytes.NewReader(body))
 			if err != nil {
 				return nil, err
 			}
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "text/event-stream")
-			if key != "" {
-				req.Header.Set("Authorization", "Bearer "+key)
+			for k, v := range adapter.Headers(key) {
+				req.Header.Set(k, v)
 			}
 			return req, nil
 		}, func(rec retryRecord) {
@@ -1534,6 +1552,11 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 				a.emitChatError(myGen, fmt.Sprintf("دریافت پاسخ متوقف شد (بدون داده برای %s ثانیه). می‌توانید «ادامه» را بزنید.", faDigits(streamIdleSec)))
 				return
 			}
+			// خطای موقت پیش از هر خروجی → یک‌بار مدل جایگزین (اگر تنظیم شده).
+			if switchToFallback() {
+				round-- // تلاش مجدد با مدل جایگزین دور را مصرف نمی‌کند
+				continue
+			}
 			a.emitChatError(myGen, friendlyStreamError(err))
 			return
 		}
@@ -1551,7 +1574,7 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 			// دارد، اول stream_options را کنار بگذارد.
 			// عقب‌نشینی دور نمی‌سوزاند و چون حافظه‌ی per-provider
 			// یک‌بار در نوبت فعال می‌شود، حلقه‌ی بی‌پایان ممکن نیست.
-			if reqBody.StreamOptions != nil && isStreamOptionsUnsupported(resp.StatusCode, reason) {
+			if reqIn.StreamOptions != nil && isStreamOptionsUnsupported(resp.StatusCode, reason) {
 				markStreamUsageBroken(baseURL)
 				round--
 				continue
@@ -1565,7 +1588,7 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 				continue
 			}
 			// ۴۰۰ِ مربوط به reasoning_effort → یک‌بار بدون آن؛ مثل بقیه، دور مصرف نمی‌شود.
-			if dropThinkingEffortOnRejection(reqBody.ReasoningEffort, resp.StatusCode, reason, baseURL) {
+			if dropThinkingEffortOnRejection(reqIn.ReasoningEffort, resp.StatusCode, reason, baseURL) {
 				a.noteReasoningEffortRejected(baseURL)
 				round--
 				continue
@@ -1613,6 +1636,11 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 			}
 			// بدنهٔ خام (حتی HTML چندکیلوبایتی) هرگز در گفتگو/UI نوشته نمی‌شود؛
 			// پیام کوتاه فارسی + حداکثر ۱۸۰ نویسه جزئیات (httperror.go).
+			// خطای موقت سرویس‌دهنده (۴۲۹/۵xx): یک‌بار مدل جایگزین امتحان می‌شود.
+			if fallbackEligibleStatus(resp.StatusCode) && switchToFallback() {
+				round-- // دور با مدل جایگزین مصرف نمی‌شود
+				continue
+			}
 			a.emitChatError(myGen, humanizeProviderHTTPError(resp.StatusCode, reason))
 			return
 		}
@@ -1675,88 +1703,70 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 		// سقف توکن برش خورده (آرگومان‌های ابزار ممکن است JSON نیمه‌کاره باشند).
 		roundFinish := ""
 
-		// تجزیه‌ی SSE مشترک با زیرایجنت (توابع readSSEChunks در همین فایل):
-		// اسکنر، پیشوند data:، [DONE]، خطوط نامعتبر و بررسی لغو آن‌جا هستند؛
-		// رفتار این حلقه (رویدادها، ذخیره‌ی جزئی، reasoning، usage) تغییری نکرده.
+		// تجزیه‌ی استریم از آداپتر قالب API (provideradapter.go): هر دو آداپتر
+		// فقط رویدادهای عمومی (streamEvent) می‌فرستند و حلقه دیگر هیچ دانشی از
+		// قالب سیم ندارد. رفتار (ذخیره‌ی جزئی، reasoning، usage، finish_reason)
+		// عیناً مثل قبل است.
 		var roundModelErr string
-		scanErr := readSSEChunks(reqCtx, idleGuard.Body(resp.Body), func(chunk sseChunk) bool {
-			// TTFT: نخستین دلتای محتوا/استدلال/فراخوانی ابزار = نخستین توکن.
-			for _, ch := range chunk.Choices {
-				if ch.Delta.Content != "" || ch.Delta.ReasoningContent != "" || ch.Delta.Reasoning != "" || len(ch.Delta.ToolCalls) > 0 {
-					timing.noteFirstToken()
-					break
-				}
-			}
-			if chunk.Error != nil && chunk.Error.Message != "" {
+		scanErr := adapter.Decode(reqCtx, idleGuard.Body(resp.Body), func(ev streamEvent) {
+			switch ev.Kind {
+			case streamEventModelError:
 				// خطای مدل: توقف خواندن؛ رسیدگی (ذخیره‌ی جزئی + رویداد) پایین‌تر
-				roundModelErr = chunk.Error.Message
-				return true
-			}
-			if chunk.Usage != nil {
+				roundModelErr = ev.Text
+			case streamEventUsage:
 				// فقط مقادیر مثبت را بگیر؛ چانک میانی با صفر نباید رقم واقعی را پاک کند
-				if p := chunk.Usage.prompt(); p > roundPrompt {
+				if p := ev.Usage.prompt(); p > roundPrompt {
 					roundPrompt = p
 				}
-				if c := chunk.Usage.completion(); c > roundCompletion {
+				if c := ev.Usage.completion(); c > roundCompletion {
 					roundCompletion = c
 				}
 				// اگر فقط total آمده، اختلاف را به completion نسبت بده
 				if roundPrompt == 0 && roundCompletion == 0 {
-					if t := chunk.Usage.total(); t > 0 {
+					if t := ev.Usage.total(); t > 0 {
 						roundCompletion = t
 					}
-				} else if tot := chunk.Usage.total(); tot > roundPrompt+roundCompletion {
+				} else if tot := ev.Usage.total(); tot > roundPrompt+roundCompletion {
 					// total بزرگ‌تر از جمع — باقی را به completion اضافه کن
 					roundCompletion = tot - roundPrompt
 				}
-			}
-			for _, ch := range chunk.Choices {
-				// ثبت finish_reason (چانک آخر: «stop»/«tool_calls»/«length») —
+			case streamEventFinish:
+				// ثبت finish_reason (پایان دور: «stop»/«tool_calls»/«length») —
 				// «length» یعنی خروجی مدل برش خورده و آرگومان ابزار ممکن است
 				// JSON نیمه‌کاره باشد؛ بعداً به execToolCtx سرایت می‌کند.
-				if ch.FinishReason != nil && *ch.FinishReason != "" {
-					roundFinish = *ch.FinishReason
-				}
-				// reasoning_content / reasoning — کانال جدا برای «فکر کردن» مدل
-				rc := ch.Delta.ReasoningContent
-				if rc == "" {
-					rc = ch.Delta.Reasoning
-				}
-				if rc != "" && showThinking {
-					roundThinking.WriteString(rc)
-					// دلتای استدلال هم مثل متن باید زنده به UI برسد. پیش از این
-					// flushStream فقط با دلتای content صدا زده می‌شد؛ مدلی که
-					// دقیقه‌ها فقط reasoning_content می‌فرستد تا پایان همان دور
-					// هیچ chat:thinkingای تولید نمی‌کرد: UI روی «در حال
-					// آماده‌سازی…» می‌ماند و کاربر فکر می‌کرد ایجنت هنگ کرده؛
-					// کل فکر تازه پس از «توقف»/پایان دور یک‌جا ظاهر می‌شد.
-					// نخستین دلتا فوری (پس UI بلافاصله «فکر کردن» را می‌بیند)،
-					// بقیه با همان گلوگاه ۴۰ms تا استریم ارزان بماند.
+				roundFinish = ev.Finish
+			case streamEventThinking:
+				// TTFT: نخستین دلتای محتوا/استدلال/فراخوانی ابزار = نخستین توکن.
+				timing.noteFirstToken()
+				if showThinking {
+					roundThinking.WriteString(ev.Text)
+					// دلتای استدلال هم مثل متن باید زنده به UI برسد: نخستین
+					// دلتا فوری است (UI بلافاصله «فکر کردن» را می‌بیند) و بقیه
+					// با همان گلوگاه ۴۰ms تا استریم ارزان بماند.
 					flushStream(thinkSent == 0)
 				}
-				if ch.Delta.Content != "" {
-					roundContent.WriteString(ch.Delta.Content)
-					// جداسازی <think> و حذف [TOOL_CALL] خام از خروجی قابل‌نمایش
-					flushStream(false)
+			case streamEventContent:
+				timing.noteFirstToken()
+				roundContent.WriteString(ev.Text)
+				// جداسازی  thinking و حذف [TOOL_CALL] خام از خروجی قابل‌نمایش
+				flushStream(false)
+			case streamEventTool:
+				timing.noteFirstToken()
+				p := pend[ev.Index]
+				if p == nil {
+					p = &pendingToolCall{}
+					pend[ev.Index] = p
 				}
-				for _, tc := range ch.Delta.ToolCalls {
-					p := pend[tc.Index]
-					if p == nil {
-						p = &pendingToolCall{}
-						pend[tc.Index] = p
-					}
-					if tc.ID != "" {
-						p.id = tc.ID
-					}
-					if tc.Function.Name != "" {
-						p.name = tc.Function.Name
-					}
-					if tc.Function.Arguments != "" {
-						p.args.WriteString(tc.Function.Arguments)
-					}
+				if ev.ToolID != "" {
+					p.id = ev.ToolID
+				}
+				if ev.ToolName != "" {
+					p.name = ev.ToolName
+				}
+				if ev.ToolArgs != "" {
+					p.args.WriteString(ev.ToolArgs)
 				}
 			}
-			return false
 		})
 		resp.Body.Close()
 		idleGuard.Stop()
