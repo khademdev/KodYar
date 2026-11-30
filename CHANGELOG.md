@@ -56,8 +56,18 @@
   یعنی درخواست ما غلط بود، نه نبود قابلیت: مدل متنی نمی‌شود، دور دوباره با متن
   فرستاده نمی‌شود و دلیل خام فقط برای بازبینی لاگ می‌شود. برای بازبینی دو متد باند
   اضافه شد: `ToolProtocolState()` (هر حکم با سرویس‌دهنده، مدل، حالت، دلیل و زمان)
-  و `ResetToolProtocol(providerID, model)` (پاک‌کردن یک جفت یا همه تا کاوش از نو
+  و   `ResetToolProtocol(providerID, model)` (پاک‌کردن یک جفت یا همه تا کاوش از نو
   انجام شود). تست: `TestUnsupportedPhraseBeatsSchemaMarkers`.
+- **اعتبارسنجی شمای ابزار پیش از ارسال (`toolschema.go`):** یک دروازهٔ واحد پیش
+  از ساخت درخواست، نام و شمای همهٔ ابزارها را (داخلی، `custom_*` و `mcp_*`)
+  اصلاح می‌کند تا خطای ۴۰۰ شمای ابزار اصلاً رخ ندهد: `properties`/`required`
+  هرگز null نیست، آرایه `items` دارد، `required` فقط فیلدهای موجود را نام
+  می‌برد، `$ref`/`$schema`/کلیدواژهٔ ناشناخته حذف می‌شود و عمق/تعداد فیلد/حجم
+  سقف دارند. ابزار با نام خالی/غیرمجاز/تکراری فقط همان ابزار حذف می‌شود (یک
+  اعلان فارسی) و هر اصلاح انگلیسی در `errors.log` ثبت می‌گردد. مسیر اجرا و
+  `validateToolArgs` دست‌نخورده‌اند. تست‌ها: `TestBuiltinToolSchemasPassValidation`،
+  `TestSanitizeToolParametersFixesStrictProviderRejects` و
+  `TestSentSchemasNeverContainNull`.
 
 ### ویژگی‌های محصول
 - **زبان پاسخ قابل‌تنظیم (`Settings.ResponseLanguage`، پیش‌فرض `fa`):** قاعدهٔ

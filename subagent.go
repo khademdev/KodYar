@@ -408,7 +408,9 @@ func (a *App) runSubagent(ctx context.Context, task string) (report string, ok b
 	defer cancel()
 
 	budget := contextBudget(cw, maxTokens)
-	tools := subagentToolDefs()
+	// همان دروازهٔ شمای ابزار پیش از ارسال (toolschema.go) — زیرایجنت هم هرگز
+	// با شمای نامعتبر به سرویس‌دهنده نمی‌رود.
+	tools, _ := prepareToolsForRequest(subagentToolDefs())
 	history := []chatMessage{
 		{Role: "system", Content: subagentSystemPrompt(workspace) + a.repoMapSubagentBlock(workspace) + skillsSuffix(skillsBlock)},
 		{Role: "user", Content: task},

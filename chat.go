@@ -1290,6 +1290,23 @@ func (a *App) streamChat(ctx context.Context, myGen *genState, baseURL, key, mod
 	if mcpDefs := a.mcpToolDefs(ctx); len(mcpDefs) > 0 && agentOn {
 		tools = append(tools, mcpDefs...)
 	}
+	// اعتبارسنجی شمای ابزار پیش از ارسال (toolschema.go): نام/شمای نامعتبر یا
+	// تکراری حذف و بقیه اصلاح می‌شود تا یک ابزار خراب کل درخواست را با ۴۰۰
+	// شمای ابزار رد نکند. اصلاح‌ها انگلیسی در errors.log ثبت می‌شوند.
+	tools, toolSchemaIssues := prepareToolsForRequest(tools)
+	toolSchemaDrops := 0
+	for _, is := range toolSchemaIssues {
+		logAppErrorFor(a, "tools", is.String())
+		if is.Dropped {
+			toolSchemaDrops++
+		}
+	}
+	if toolSchemaDrops > 0 {
+		runtimeEmit(a, "chat:notice", map[string]interface{}{
+			"conversationId": convID,
+			"text":           fmt.Sprintf("%d ابزار به دلیل نام یا شمای نامعتبر پیش از ارسال حذف شد؛ جزئیات در «لاگ خطاها» است.", toolSchemaDrops),
+		})
+	}
 	droppedTools := false
 	// پروتکل متنی (فاز ۳): بلوک‌های نامعتبر همین نوبت — هر خطا به مدل برمی‌گردد
 	// و سقف دارد تا حلقه‌ی بی‌پایان ممکن نباشد (toolprotocol.go).

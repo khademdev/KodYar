@@ -1,9 +1,14 @@
 # KodYar — Architecture Reference
 
 Wails v2 desktop coding agent (Go + system WebView, Persian/RTL UI).
-Single `package main` (~29.7k lines of production code + ~28k lines of tests);
+Single `package main` (~36.9k lines of production code + ~37.1k lines of tests);
 frontend is embedded from `frontend/dist`
 (no npm; JS is minified — never hand-edit, add new readable files instead).
+
+**Current release: 1.1.0** — `VERSION` is the single source of truth and each
+section heading names the release its subsystem ships in. Internal milestone
+numbers from earlier development (Mission 3/4 = 1.8.0/1.8.1, then 1.9–1.15) are
+kept below as history; all of them are part of the 1.1.0 release.
 
 ## Lock order (mandatory — violations have deadlocked this app before)
 
@@ -423,7 +428,7 @@ failing-before/passing-after tests):
   `runWithDeadline` deadlock watchdog (full goroutine dump past the
   deadline) on every stream-driven scenario.
 
-## Subsystems added in 1.9 – 1.13
+## Subsystems added before 1.1.0 (internal milestones 1.9 – 1.13)
 
 - **Command sandbox (`sandbox*.go`)** — every `run_command`, sub-agent command
   and auto-verify run goes through `sandboxPolicyForCommand` → Windows
@@ -453,7 +458,7 @@ failing-before/passing-after tests):
   `errorcapture.js`, `sandboxui.js`)** — additive readable files loaded from
   `index.html`; minified `app.js`/`modals.js`/`mock.js`/`popovers.js` stay untouched.
 
-## Provider adapters, prompt truth, language and export (1.14)
+## Provider adapters, prompt truth, language and export (1.1.0)
 
 - **`providerAdapter` (`provideradapter.go`)** — the agent loop no longer knows
   any wire format. `providerAdapterFor(provider)` selects
@@ -497,7 +502,7 @@ failing-before/passing-after tests):
   returns the text and writes no file, so exporting never touches the
   workspace.
 
-## Tool protocol compatibility mode (1.15)
+## Tool protocol compatibility mode (1.1.0)
 
 - **Capability probe (`toolprotocol.go`).** `probeToolProtocol(baseURL, model)`
   answers from an in-memory cache keyed on
@@ -553,6 +558,43 @@ failing-before/passing-after tests):
   `TestTextProtocolToolCallExecutes`, `TestTextProtocolInvalidBlockNeverExecutes`
   and `TestTextProtocolCallGoesThroughToolGuard` drive the real `streamChat`
   loop against a scripted model.
+
+## Tool schema validation before send (1.1.0)
+
+`normalizeParametersSchema` already forced the built-in schemas to
+`{"type":"object","properties":{},"required":[]}`, but tool schemas also
+arrive from user-defined tools (`custom_*`) and MCP `inputSchema`, and a single
+malformed one made strict providers reject the whole agent request with an
+opaque 400. `prepareToolsForRequest` (`toolschema.go`) is now the one gate in
+front of the wire; it runs once per turn after the tool list is assembled in
+`streamChat` (built-ins + custom + MCP) and once for the sub-agent list:
+
+- **Identity** — the name is trimmed, must be `^[A-Za-z0-9_-]{1,64}$` and
+  unique (first definition wins), `type` defaults to `function`. An
+  empty/invalid/duplicate name drops only that tool, never the turn. Empty
+  descriptions fall back to the name; descriptions are capped at 1024 runes.
+- **Schema** — the parameter schema is parsed from map/`RawMessage`/JSON string
+  and sanitized recursively: only the whitelisted JSON-Schema keywords both
+  adapters accept survive (`$schema`, `$id`, `$defs`, `$ref` and `strict` are
+  removed — an unresolved `$ref` is a classic 400), `type` must be one of the
+  seven JSON types, a missing `type` becomes `string` unless
+  `enum`/`const`/`anyOf`/`oneOf`/`allOf` shapes it, arrays always get an `items`
+  schema, `enum` must be non-empty, `properties` is always a non-null object,
+  `required` lists only existing properties (deduped, sorted), and nesting is
+  capped at 8 levels, 200 properties and 64 KB per schema (over the cap,
+  optional properties are trimmed first, then required ones).
+- **Reporting** — every adjustment/drop is an English `errors.log` line (scope
+  `tools`) under `logAppErrorFor`; a dropped tool also emits one Persian
+  `chat:notice`, so nothing is silent. The execution path, the permission gate
+  and `validateToolArgs` are untouched: this layer only fixes what the model is
+  shown, so a schema bug can no longer turn into a provider 400 (the
+  `toolSchemaErrorHint`/`looksLikeToolRequestError` logging in the loop stays as
+  the last-resort diagnostic).
+- **Tests** — `toolschema_test.go` pins that the built-in and sub-agent schemas
+  pass through unchanged and idempotently, all known repairs (null
+  properties/required, missing `items`, unknown type, empty `enum`, `$ref`,
+  deep nesting, 64 KB cap), name/duplicate drops, and the JSON invariant that
+  no sent schema carries a null `properties`/`required` or an invalid `type`.
 
 ## Events (backend → frontend, Wails runtime)
 
