@@ -193,8 +193,8 @@ func TestSmokeLockfileFseventsIsDeterministic(t *testing.T) {
 }
 
 func TestCIUsesNode24ActionRuntimes(t *testing.T) {
-	// اکشن‌های node20 در هر دو workflow هشدار می‌دادند: CI و انتشار.
-	for _, path := range []string{".github/workflows/ci.yml", ".github/workflows/release.yml"} {
+	// اکشن‌های node20 در هر سه workflow هشدار می‌دادند: CI، انتشار و fuzz.
+	for _, path := range []string{".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/fuzz.yml"} {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)

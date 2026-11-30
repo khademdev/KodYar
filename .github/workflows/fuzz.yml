@@ -1,0 +1,105 @@
+# .github/workflows/fuzz.yml — fuzz شبانه (جدا از مسیر بازخورد سریع).
+#
+# چرا جدا: تست‌های fuzz باید اجرا شوند، ولی اجرای زمان‌دارشان در هر push
+# مسیر بازخورد را کند می‌کند. این workflow فقط با schedule (و اجرای دستی)
+# بالا می‌آید، پس PRها هیچ گامی از آن را نمی‌بینند.
+#
+#   - یک job برای هر تارگت (ماتریس): شکست یکی، بقیه را نمی‌خواباند
+#     (fail-fast: false) و نام تارگت قرمز در فهرست jobها دیده می‌شود.
+#   - هر job فقط همان یک تارگت را fuzz می‌کند؛ `go test -fuzz` بیش از یک
+#     تارگت هم‌زمان را نمی‌پذیرد.
+#   - کورپس بین شب‌ها کش می‌شود (GOCACHE/fuzz/<تارگت>) تا ورودی‌های جالبِ
+#     شب قبل دوباره آزموده شوند و کورپس رشد کند.
+#   - روی شکست، ورودی خطادار (که Go در testdata/fuzz/<تارگت> می‌نویسد) به‌همراه
+#     کل کورپس و لاگ به‌صورت artifact آپلود می‌شود تا بتوان همان ورودی را
+#     کامیت کرد و باگ را محلی بازتولید کرد.
+name: Fuzz
+
+on:
+  schedule:
+    # هر روز ۰۲:۰۰ UTC — بیرون از ساعت کاری، روی آخرین main.
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: "زمان fuzz برای هر تارگت (مثل 90s یا 10m)"
+        required: false
+        default: "90s"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - FuzzParseShellCommand
+          - FuzzReadSSEChunks
+          - FuzzApplyEditOpAndReindent
+          - FuzzHTMLToReadableText
+          - FuzzGitignoreMatcher
+          - FuzzSafeCheckpointRel
+          - FuzzValidateHistory
+          - FuzzCommandCompositionNeverLoosens
+          - FuzzParseTextToolCall
+          - FuzzParseToolArgs
+          - FuzzParseModelLists
+    env:
+      # کورپس در GOCACHE/fuzz/<تارگت> ذخیره می‌شود؛ مسیر ثابت لازم است تا
+      # هم کش و هم artifact بتوانند به آن اشاره کنند.
+      GOCACHE: ${{ github.workspace }}/.fuzz-gocache
+      FUZZTIME: ${{ github.event.inputs.fuzztime || '90s' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Go (from go.mod)
+        uses: actions/setup-go@v6.2.0
+        with:
+          go-version: "1.26.11"
+          cache: true
+
+      # کورپس شب قبل بازیابی می‌شود و نسخهٔ تازه در پایان job ذخیره می‌گردد.
+      # کلید شامل شمارهٔ اجراست تا هر شب یک نسخهٔ تازه ذخیره شود و
+      # restore-keys آخرین نسخهٔ همان تارگت را برگرداند.
+      - name: Restore fuzz corpus
+        uses: actions/cache@v5.0.0
+        with:
+          path: .fuzz-gocache/fuzz/${{ matrix.target }}
+          key: fuzz-corpus-${{ runner.os }}-${{ matrix.target }}-${{ github.run_number }}
+          restore-keys: |
+            fuzz-corpus-${{ runner.os }}-${{ matrix.target }}-
+
+      # -run '^$' تست‌های معمولی را رد می‌کند (کورپس بذرِ testdata/fuzz هنوز
+      # اجرا می‌شود) و -fuzz فقط همان یک تارگت را می‌گیرد. pipefail لازم است
+      # تا کد خروج go test از tee عبور کند و شکست job را قرمز کند.
+      - name: Run ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -count=1 -run '^$' -fuzz "^${{ matrix.target }}$" \
+            -fuzztime "$FUZZTIME" . 2>&1 | tee "fuzz-${{ matrix.target }}.log"
+
+      # فقط روی شکست: ورودی خطادار + کل کورپس + لاگ. if-no-files-found هشدار
+      # است تا شکست اصلی (که همین job را قرمز کرده) با شکست آپلود پوشیده نشود.
+      - name: Upload failing corpus
+        if: failure()
+        uses: actions/upload-artifact@v6.0.0
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: |
+            testdata/fuzz/${{ matrix.target }}
+            .fuzz-gocache/fuzz/${{ matrix.target }}
+            fuzz-${{ matrix.target }}.log
+          if-no-files-found: warn
+          retention-days: 30

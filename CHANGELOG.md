@@ -12,6 +12,18 @@
   `TestSanitizeToolParametersFixesStrictProviderRejects` و
   `TestSentSchemasNeverContainNull`.
 
+### CI
+- **fuzz شبانه (`fuzz.yml`):** هر ۱۱ تارگت `Fuzz*` (پارسر شل، SSE، ویرایش،
+  HTML، gitignore، چک‌پوینت، تاریخچه، ترکیب دستور، پروتکل متنی ابزار، آرگومان
+  ابزار و فهرست مدل‌ها) هر شب ۰۲:۰۰ UTC با `-fuzztime` محدود و به‌صورت ماتریسی
+  اجرا می‌شوند — یک job برای هر تارگت تا شکست یکی بقیه را نخواباند. اجرای دستی
+  با `workflow_dispatch` (`fuzztime` قابل تنظیم) هم هست، ولی هیچ تریگری روی
+  push/PR ندارد تا مسیر بازخورد سریع کند نشود. کورپس بین شب‌ها کش می‌شود و
+  روی شکست، ورودی خطادار (`testdata/fuzz/<تارگت>`)، کل کورپس و لاگ به‌صورت
+  artifact آپلود می‌شوند. تست‌های `TestFuzzWorkflowCoversEveryFuzzTarget` و
+  `TestFuzzWorkflowStaysOffThePRPath` ماتریس را با تارگت‌های واقعی همگام و
+  نبود `continue-on-error`/artifact را پین می‌کنند.
+
 ## 1.1.0 — پرامپت راستگو، آداپتر سرویس‌دهنده، پروتکل متنی ابزار و انتشار قابل‌اعتماد (۲۰۲۶-۱۱-۲۹)
 
 این نسخه سه محور را کامل می‌کند. **۱) پرامپت و ابزارها با واقعیت هم‌خوان شدند:** جملهٔ

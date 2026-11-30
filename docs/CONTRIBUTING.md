@@ -45,6 +45,16 @@ bash build.sh "$(cat VERSION)"   # بستهٔ ویندوز/amd64 در build/bin/
   `index.html` لود کنید.
 - هر متد exported تازهٔ `App` باید در `frontend/wailsjs/go/main/App.js` و
   `App.d.ts` هم بیاید (تست `TestWailsBindingsInSync` آن را می‌گیرد).
+- **fuzz تارگت تازه** (`func FuzzX(f *testing.F)`): نامش را به ماتریس
+  `.github/workflows/fuzz.yml` هم اضافه کنید؛ `TestFuzzWorkflowCoversEveryFuzzTarget`
+  اختلاف را قرمز می‌کند. اجرای محلی یک تارگت:
+
+  ```bash
+  go test -run '^$' -fuzz '^FuzzParseTextToolCall$' -fuzztime 30s .
+  ```
+
+  ورودی خطادار در `testdata/fuzz/<تارگت>` نوشته می‌شود؛ همان را کامیت کنید تا
+  رگرسیون برای همیشه پوشش داشته باشد.
 - `CHANGELOG.md` و `ARCHITECTURE.md` را با هر تغییر رفتار به‌روز کنید.
 
 ## ۳. سندباکس اجرای دستور

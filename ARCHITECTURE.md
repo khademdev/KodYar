@@ -678,6 +678,18 @@ major version; concurrency cancels in-progress runs; Go modules cached
 via setup-go. (Not executed locally — validated by offline YAML parse
 and reading the Wails build-tag sources.)
 
+`.github/workflows/fuzz.yml` runs the 11 `Fuzz*` targets nightly (`schedule`
+at 02:00 UTC, plus `workflow_dispatch` with an optional `fuzztime`) and never
+on pushes or pull requests, so the fast feedback path keeps its runtime. One
+matrix job per target (`fail-fast: false`), each `go test -run '^$' -fuzz
+'^Target$' -fuzztime 90s .`; the corpus lives in a workspace-local `GOCACHE`
+and is cached between nights, so interesting inputs accumulate. A failure
+uploads `testdata/fuzz/<target>` (the crashing input Go writes there), the
+whole corpus and the log as an artifact. `fuzzworkflow_test.go` keeps the
+matrix equal to the targets actually declared in the package, pins the
+schedule-only trigger and the artifact upload, and `TestCIUsesNode24ActionRuntimes`
+also checks this file's action versions.
+
 ## Frontend notes
 
 `frontend/dist/assets/js/*.js` are minified (app.js, modals.js, mock.js, …);
