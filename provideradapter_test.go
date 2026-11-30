@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -428,6 +429,236 @@ func TestAnthropicAdapterDecode(t *testing.T) {
 	}
 	if prompt != 25 || completion != 42 {
 		t.Errorf("usage = (%d,%d)", prompt, completion)
+	}
+}
+
+// ------------------------------------------------ Anthropic: سرتاسری با سرور جعلی
+
+// anthropicFakeModel یک سرور HTTP جعلی Messages API است: بدنه‌ی خام، هدرها و
+// مسیر هر درخواست را نگه می‌دارد و برای هر درخواست یک استریم SSE از
+// فیلم‌نامه می‌نویسد — تا آداپتر روی سیم واقعی سنجیده شود، نه روی رشته‌ی دستی.
+type anthropicFakeModel struct {
+	t       *testing.T
+	srv     *httptest.Server
+	mu      sync.Mutex
+	reqs    []anthropicRequest
+	raws    [][]byte
+	paths   []string
+	headers []http.Header
+	streams []string
+}
+
+func newAnthropicFakeModel(t *testing.T, streams ...string) *anthropicFakeModel {
+	t.Helper()
+	m := &anthropicFakeModel{t: t, streams: streams}
+	m.srv = httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func (m *anthropicFakeModel) handle(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	var req anthropicRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		http.Error(w, `{"type":"error","error":{"message":"bad body"}}`, http.StatusBadRequest)
+		return
+	}
+	m.mu.Lock()
+	idx := len(m.reqs)
+	m.reqs = append(m.reqs, req)
+	m.raws = append(m.raws, raw)
+	m.paths = append(m.paths, r.URL.Path)
+	m.headers = append(m.headers, r.Header.Clone())
+	stream := ""
+	if idx < len(m.streams) {
+		stream = m.streams[idx]
+	}
+	m.mu.Unlock()
+
+	if r.Method != http.MethodPost || r.URL.Path != "/messages" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, stream)
+}
+
+func (m *anthropicFakeModel) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.reqs)
+}
+
+func (m *anthropicFakeModel) request(i int) anthropicRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reqs[i]
+}
+
+// anthropicSSE یک رویداد SSE با نام و payload می‌سازد (همان قالب Messages API).
+func anthropicSSE(name string, payload map[string]interface{}) string {
+	raw, _ := json.Marshal(payload)
+	return "event: " + name + "\ndata: " + string(raw) + "\n\n"
+}
+
+// anthropicToolUseSSE یک دور کامل مدل با فراخوانی ابزار: id/name در
+// content_block_start و آرگومان‌ها تکه‌تکه در input_json_delta (مثل واقعیت).
+func anthropicToolUseSSE(id, name string, argParts ...string) string {
+	var b strings.Builder
+	b.WriteString(anthropicSSE("message_start", map[string]interface{}{
+		"type":    "message_start",
+		"message": map[string]interface{}{"usage": map[string]interface{}{"input_tokens": 41, "output_tokens": 1}},
+	}))
+	b.WriteString(anthropicSSE("content_block_start", map[string]interface{}{
+		"type": "content_block_start", "index": 0,
+		"content_block": map[string]interface{}{"type": "tool_use", "id": id, "name": name},
+	}))
+	for _, part := range argParts {
+		b.WriteString(anthropicSSE("content_block_delta", map[string]interface{}{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]interface{}{"type": "input_json_delta", "partial_json": part},
+		}))
+	}
+	b.WriteString(anthropicSSE("message_delta", map[string]interface{}{
+		"type":  "message_delta",
+		"delta": map[string]interface{}{"stop_reason": "tool_use"},
+		"usage": map[string]interface{}{"output_tokens": 17},
+	}))
+	b.WriteString(anthropicSSE("message_stop", map[string]interface{}{"type": "message_stop"}))
+	return b.String()
+}
+
+// anthropicTextSSE یک دور متنی با stop_reason دلخواه.
+func anthropicTextSSE(text, stopReason string) string {
+	var b strings.Builder
+	b.WriteString(anthropicSSE("message_start", map[string]interface{}{
+		"type":    "message_start",
+		"message": map[string]interface{}{"usage": map[string]interface{}{"input_tokens": 55, "output_tokens": 1}},
+	}))
+	b.WriteString(anthropicSSE("content_block_start", map[string]interface{}{
+		"type": "content_block_start", "index": 0,
+		"content_block": map[string]interface{}{"type": "text", "text": ""},
+	}))
+	b.WriteString(anthropicSSE("content_block_delta", map[string]interface{}{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]interface{}{"type": "text_delta", "text": text},
+	}))
+	b.WriteString(anthropicSSE("message_delta", map[string]interface{}{
+		"type":  "message_delta",
+		"delta": map[string]interface{}{"stop_reason": stopReason},
+		"usage": map[string]interface{}{"output_tokens": 9},
+	}))
+	b.WriteString(anthropicSSE("message_stop", map[string]interface{}{"type": "message_stop"}))
+	return b.String()
+}
+
+// TestAnthropicAdapterEndToEndToolLoop کل مسیر را روی بدنه‌ی واقعی درخواست و
+// پاسخ می‌سنجد: درخواست اول به /messages با هدرهای Anthropic می‌رود، پاسخ SSE
+// با tool_use + input_json_delta + stop_reason=tool_use رمزگشایی می‌شود، ابزار
+// واقعاً اجرا می‌شود، و درخواست دوم assistant/tool_use و user/tool_result را با
+// همان id و آرگومان کامل‌شده می‌فرستد تا دور بعدی با end_turn تمام شود.
+func TestAnthropicAdapterEndToEndToolLoop(t *testing.T) {
+	model := newAnthropicFakeModel(t,
+		anthropicToolUseSSE("toolu_e2e", "list_dir", `{"pa`, `th":"."}`),
+		anthropicTextSSE("فهرست را دیدم.", "end_turn"),
+	)
+	a := chatAppOnServer(t, model.srv.URL)
+	enc, err := encryptString("sk-ant-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.settings.Providers[0].API = providerAPITypeAnthropic
+	a.settings.Providers[0].NoKey = false
+	a.settings.APIKeys[a.settings.Providers[0].ID] = enc
+	a.mu.Unlock()
+
+	env := initE2E(t, a)
+	env.writeFile("calc.go", "package pw\n")
+	conv := env.send("فایل‌های پروژه را فهرست کن.")
+
+	if model.count() != 2 {
+		t.Fatalf("expected exactly 2 Anthropic requests (tool round + final), got %d", model.count())
+	}
+	// ابزار از مسیر بومی واقعاً اجرا شد و نتیجه در گفتگو نشست.
+	if res := env.toolResult(t, "toolu_e2e"); !strings.Contains(res, "calc.go") {
+		t.Fatalf("tool result did not reach the conversation: %q", res)
+	}
+	if got := lastAssistant(conv); !strings.Contains(got, "فهرست را دیدم.") {
+		t.Fatalf("final assistant text = %q", got)
+	}
+	if env.lastAborted(t) {
+		t.Fatal("end_turn must finish the turn, not abort it")
+	}
+
+	// سیم: مسیر و هدرهای هر دو درخواست.
+	for i := 0; i < model.count(); i++ {
+		if model.paths[i] != "/messages" {
+			t.Errorf("request %d path = %q, want /messages", i, model.paths[i])
+		}
+		h := model.headers[i]
+		if h.Get("x-api-key") != "sk-ant-e2e" || h.Get("anthropic-version") != anthropicVersion {
+			t.Errorf("request %d headers = %v", i, h)
+		}
+		if h.Get("Content-Type") != "application/json" {
+			t.Errorf("request %d content type = %q", i, h.Get("Content-Type"))
+		}
+	}
+
+	// درخواست اول: system جدا، tools با input_schema، هیچ tool_use/tool_result.
+	first := model.request(0)
+	if first.Model != "llama3.2" || !first.Stream || first.MaxTokens <= 0 {
+		t.Errorf("first request header fields wrong: model=%q stream=%v max_tokens=%d", first.Model, first.Stream, first.MaxTokens)
+	}
+	if len(first.System) == 0 || first.System[0].Text == "" {
+		t.Errorf("first request must carry the system prompt separately: %+v", first.System)
+	}
+	if len(first.Tools) == 0 {
+		t.Fatal("first request must offer tools")
+	}
+	for _, tool := range first.Tools {
+		if tool.Name == "" || tool.InputSchema == nil {
+			t.Errorf("tool must have name and input_schema: %+v", tool)
+		}
+	}
+	if len(first.Messages) != 1 || first.Messages[0].Role != "user" {
+		t.Fatalf("first request messages = %+v, want one user message", first.Messages)
+	}
+	for _, blk := range first.Messages[0].Content {
+		if blk.Type == "tool_use" || blk.Type == "tool_result" {
+			t.Errorf("first request must not contain %q blocks", blk.Type)
+		}
+	}
+
+	// درخواست دوم: assistant/tool_use با آرگومان کامل‌شده، سپس user/tool_result.
+	second := model.request(1)
+	if len(second.Messages) != 3 {
+		t.Fatalf("second request messages = %d, want 3 (user, assistant, user): %s", len(second.Messages), model.raws[1])
+	}
+	for i := 1; i < len(second.Messages); i++ {
+		if second.Messages[i].Role == second.Messages[i-1].Role {
+			t.Fatalf("Messages API requires alternating roles: %+v", second.Messages)
+		}
+	}
+	as := second.Messages[1]
+	if as.Role != "assistant" || len(as.Content) != 1 {
+		t.Fatalf("assistant message wrong: %+v", as)
+	}
+	use := as.Content[0]
+	if use.Type != "tool_use" || use.ID != "toolu_e2e" || use.Name != "list_dir" {
+		t.Fatalf("tool_use block wrong: %+v", use)
+	}
+	if got := strings.TrimSpace(string(use.Input)); got != `{"path":"."}` {
+		t.Fatalf("input_json_delta chunks must reassemble into the tool input, got %q", got)
+	}
+	tr := second.Messages[2]
+	if tr.Role != "user" || len(tr.Content) != 1 || tr.Content[0].Type != "tool_result" {
+		t.Fatalf("tool results must be one user message: %+v", tr)
+	}
+	if tr.Content[0].ToolUseID != "toolu_e2e" || !strings.Contains(tr.Content[0].Content, "calc.go") {
+		t.Fatalf("tool_result block wrong: %+v", tr.Content[0])
 	}
 }
 
