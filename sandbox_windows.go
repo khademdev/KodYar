@@ -151,14 +151,23 @@ func sidFromString(s string) (*windows.SID, error) {
 // ---------------------------------------------------------------- ACL (icacls)
 
 var (
-	sandboxGrantMu     sync.Mutex
-	sandboxGranted     = map[string]bool{}
-	sandboxGrantFailed = map[string]bool{}
+	sandboxGrantMu sync.Mutex
+	sandboxGranted = map[string]bool{}
+	// sandboxGrantFailed زمان آخرین شکست icacls را نگه می‌دارد (نه فقط «شکست
+	// خورد») تا بعد از یک مهلت کوتاه دوباره تلاش شود.
+	sandboxGrantFailed = map[string]time.Time{}
 	// ابزارها یک‌بار مجوز می‌گیرند، اما با خاموش‌کردن سندباکس مجوزها پس
 	// گرفته می‌شوند؛ پس این حالت باید قابل بازنشانی باشد (sync.Once نه).
 	sandboxToolMu      sync.Mutex
 	sandboxToolGranted bool
 )
+
+// sandboxGrantFailedRetryAfter مهلت تلاش دوباره بعد از یک شکست icacls است.
+// پوشه‌ای که در یک لحظه قابل اعطا نبود (ACL هنوز آماده نیست، ابزار در حال
+// به‌روزرسانی است، یا کاربر دسترسی‌اش را در همین سشن درست می‌کند) نباید تا
+// ری‌استارت اپ قفل بماند؛ ولی هر دستور هم نباید یک icacls شکست‌خورنده صرف کند.
+// متغیر است (نه const) تا تست بتواند مهلت را کوتاه کند.
+var sandboxGrantFailedRetryAfter = 30 * time.Second
 
 func sandboxCacheDir() string {
 	base, err := os.UserCacheDir()
@@ -273,13 +282,19 @@ func sandboxGrantACE(sid, path, perm string, recursive bool) error {
 	key := grantKey(path, perm)
 	sandboxGrantMu.Lock()
 	done := sandboxGranted[key]
-	failed := sandboxGrantFailed[key]
+	failedAt, failed := sandboxGrantFailed[key]
 	sandboxGrantMu.Unlock()
-	// شکست قبلی (مثل C:\Users که ACLش با دسترسی کاربر قابل تغییر نیست)
-	// در همین اجرا دوباره تلاش نمی‌شود — وگرنه هر دستور یک icacls اضافه
-	// صرف می‌کرد.
+	// شکست قبلی (مثل C:\Users که ACLش با دسترسی کاربر قابل تغییر نیست) فقط
+	// تا پایان همین مهلت تکرار نمی‌شود — وگرنه هر دستور یک icacls اضافه صرف
+	// می‌کرد. اما برخلاف قبل، این حالت تا ری‌استارت اپ نمی‌ماند: مسیری که
+	// بعداً قابل اعطا شود در همان سشن دوباره تلاش می‌شود.
 	if failed {
-		return nil
+		if time.Since(failedAt) < sandboxGrantFailedRetryAfter {
+			return nil
+		}
+		sandboxGrantMu.Lock()
+		delete(sandboxGrantFailed, key)
+		sandboxGrantMu.Unlock()
 	}
 	// هر دو کش فقط با تأیید واقعی ACE پذیرفته می‌شوند. کش درون‌حافظه هم مثل
 	// نشانه می‌تواند کهنه شود: اگر پوشه‌ی یک ابزار وسط همین سشن بازنصب شود،
@@ -318,7 +333,7 @@ func sandboxGrantACE(sid, path, perm string, recursive bool) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		sandboxGrantMu.Lock()
-		sandboxGrantFailed[key] = true
+		sandboxGrantFailed[key] = time.Now()
 		sandboxGrantMu.Unlock()
 		return fmt.Errorf("icacls %s: %w (%s)", path, err, strings.TrimSpace(string(out)))
 	}

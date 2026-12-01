@@ -204,6 +204,75 @@ func TestSandboxRegrantsStaleMarker(t *testing.T) {
 	}
 }
 
+// TestSandboxRetriesFailedGrantAfterCooldown رگرسیون کش کهنه‌ی «شکست»: پوشه‌ای
+// که یک‌بار قابل اعطا نبود نباید تا ری‌استارت اپ قفل بماند، ولی در مهلت کوتاه
+// هم نباید هر دستور یک icacls شکست‌خورنده صرف کند.
+func TestSandboxRetriesFailedGrantAfterCooldown(t *testing.T) {
+	if !sandboxSupported() {
+		t.Skip("sandbox not supported on this platform")
+	}
+	sid, _, err := sandboxIdentity()
+	if err != nil {
+		t.Fatalf("sandbox identity: %v", err)
+	}
+	dir := t.TempDir()
+	key := grantKey(dir, "RX")
+	oldRetry := sandboxGrantFailedRetryAfter
+	t.Cleanup(func() {
+		sandboxGrantFailedRetryAfter = oldRetry
+		_ = sandboxRemoveACE(sid, dir)
+		_ = os.Remove(filepath.Join(sandboxCacheDir(), markerName(dir, "RX")))
+		sandboxGrantMu.Lock()
+		delete(sandboxGranted, key)
+		delete(sandboxGrantFailed, key)
+		sandboxGrantMu.Unlock()
+	})
+	_ = sandboxRemoveACE(sid, dir)
+
+	// ۱) شکست تازه: در مهلت، تلاش دوباره انجام نمی‌شود (هزینه‌ی icacls هر دستور).
+	sandboxGrantFailedRetryAfter = time.Hour
+	sandboxGrantMu.Lock()
+	sandboxGrantFailed[key] = time.Now()
+	sandboxGrantMu.Unlock()
+	if err := sandboxGrantACE(sid, dir, "RX", true); err != nil {
+		t.Fatalf("grant within cooldown: %v", err)
+	}
+	if sandboxACECovers(dir, sid, "RX") {
+		t.Fatal("a fresh icacls failure must not be retried within the cooldown")
+	}
+
+	// ۲) همان شکست بعد از مهلت: در همین سشن، بدون ری‌استارت، دوباره تلاش می‌شود.
+	sandboxGrantFailedRetryAfter = 0
+	if err := sandboxGrantACE(sid, dir, "RX", true); err != nil {
+		t.Fatalf("grant after cooldown: %v", err)
+	}
+	if !sandboxACECovers(dir, sid, "RX") {
+		t.Fatal("an expired icacls failure must be retried within the same session")
+	}
+	sandboxGrantMu.Lock()
+	_, stillFailed := sandboxGrantFailed[key]
+	sandboxGrantMu.Unlock()
+	if stillFailed {
+		t.Fatal("a successful retry must clear the failure cache")
+	}
+
+	// ۳) مسیر واقعی: ابزاری در همان پوشه بعد از تلاش دوباره اجرا می‌شود.
+	src := filepath.Join(os.Getenv("SystemRoot"), "System32", "hostname.exe")
+	data, rerr := os.ReadFile(src)
+	if rerr != nil {
+		t.Fatalf("read %s: %v", src, rerr)
+	}
+	exe := filepath.Join(dir, "hostname-probe.exe")
+	if werr := os.WriteFile(exe, data, 0o700); werr != nil {
+		t.Fatal(werr)
+	}
+	pol, ws := sandboxTestPolicy(t)
+	out, code, rerr := runSandboxedShell(context.Background(), ws, `"`+exe+`"`, 90*time.Second, nil, pol)
+	if rerr != nil || code != 0 || strings.TrimSpace(out) == "" {
+		t.Fatalf("a tool must run after the post-cooldown retry: code=%x err=%v out=%q", uint32(code), rerr, out)
+	}
+}
+
 // TestSandboxTraversePermAccepted رگرسیون فرم حق «عبور»: icacls حق X را فقط
 // به شکل "(X)" می‌پذیرد؛ فرم "X" با کد ۸۷ رد می‌شد و آن‌وقت هیچ‌یک از
 // traverseهای سندباکس (مسیر ابزارها مثل Go) باز نمی‌شد.
