@@ -133,6 +133,59 @@ func TestSandboxEnvironmentIsolated(t *testing.T) {
 	}
 }
 
+// TestSandboxRegrantsStaleMarker رگرسیون «نشانه‌ی کهنه‌ی grant»: اگر پوشه‌ی
+// ابزارها بازنصب/به‌روزرسانی شود و ACE اختصاصی سندباکس برود ولی نشانه‌ی ماندگار
+// بماند، اعطای بعدی نباید بی‌صدا رد شود. اندازه‌گیری‌شده: بدون ACE، اجرای
+// مستقیم یک exe در آن پوشه با 0xC0000135 (STATUS_DLL_NOT_FOUND) می‌میرد — همان
+// شکستی که ابزارهای نصبی در پروفایل کاربر (git/python/bun) می‌دهند.
+func TestSandboxRegrantsStaleMarker(t *testing.T) {
+	if !sandboxSupported() {
+		t.Skip("sandbox not supported on this platform")
+	}
+	sid, _, err := sandboxIdentity()
+	if err != nil {
+		t.Fatalf("sandbox identity: %v", err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(os.Getenv("SystemRoot"), "System32", "hostname.exe")
+	data, rerr := os.ReadFile(src)
+	if rerr != nil {
+		t.Fatalf("read %s: %v", src, rerr)
+	}
+	exe := filepath.Join(dir, "hostname-probe.exe")
+	if werr := os.WriteFile(exe, data, 0o700); werr != nil {
+		t.Fatal(werr)
+	}
+	t.Cleanup(func() {
+		_ = sandboxRemoveACE(sid, dir)
+		_ = os.Remove(filepath.Join(sandboxCacheDir(), markerName(dir, "RX")))
+		sandboxGrantMu.Lock()
+		delete(sandboxGranted, grantKey(dir, "RX"))
+		delete(sandboxGrantFailed, grantKey(dir, "RX"))
+		sandboxGrantMu.Unlock()
+	})
+
+	// پیش‌شرط: نشانه می‌گوید «قبلاً اعطا شد» ولی ACE نیست — مثل بازنصب
+	// ابزار در همان مسیر. ACE غایب همان چیزی است که اجرای مستقیم را با
+	// 0xC0000135 می‌کشد.
+	writeGrantMarker(dir, sid, "RX")
+	_ = sandboxRemoveACE(sid, dir)
+	if sandboxACECovers(dir, sid, "RX") {
+		t.Fatalf("precondition: %s must not carry an RX ACE for the sandbox SID", dir)
+	}
+	if err := sandboxGrantACE(sid, dir, "RX", true); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if !sandboxACECovers(dir, sid, "RX") {
+		t.Fatal("a stale grant marker must not stop re-granting the missing ACE")
+	}
+	pol, ws := sandboxTestPolicy(t)
+	out, code, rerr := runSandboxedShell(context.Background(), ws, `"`+exe+`"`, 90*time.Second, nil, pol)
+	if rerr != nil || code != 0 || strings.TrimSpace(out) == "" {
+		t.Fatalf("a tool in the re-granted directory must run in the sandbox: code=%x err=%v out=%q", uint32(code), rerr, out)
+	}
+}
+
 // TestSandboxTraversePermAccepted رگرسیون فرم حق «عبور»: icacls حق X را فقط
 // به شکل "(X)" می‌پذیرد؛ فرم "X" با کد ۸۷ رد می‌شد و آن‌وقت هیچ‌یک از
 // traverseهای سندباکس (مسیر ابزارها مثل Go) باز نمی‌شد.

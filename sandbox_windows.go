@@ -201,6 +201,63 @@ func writeGrantMarker(path, sid, perm string) {
 	_ = os.WriteFile(filepath.Join(sandboxCacheDir(), markerName(path, perm)), []byte(sid+"\n"+filepath.Clean(path)), 0o600)
 }
 
+// sandboxACERights حقوقی را که ACL این پوشه به SID سندباکس می‌دهد برمی‌گرداند
+// (مثل «(OI)(CI)(RX)»). خودِ توکن‌های حقوق انگلیسی‌اند، پس این بررسی مستقل از
+// زبان ویندوز است؛ فقط باید خطی پیدا شود که خودِ SID روی آن است.
+func sandboxACERights(dir, sid string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "icacls", dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: flagNoWindow}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, sid) {
+			continue
+		}
+		var rights strings.Builder
+		for {
+			i := strings.Index(line, "(")
+			if i < 0 {
+				break
+			}
+			j := strings.Index(line[i:], ")")
+			if j < 0 {
+				break
+			}
+			rights.WriteString(line[i : i+j+1])
+			line = line[i+j+1:]
+		}
+		if rights.Len() > 0 {
+			return rights.String(), true
+		}
+	}
+	return "", false
+}
+
+// sandboxACECovers آیا ACE موجودِ همین SID حق perm را می‌دهد؟ نشانه‌ی ماندگار
+// (marker) فقط می‌گوید «قبلاً اعطا شد»؛ اگر همان مسیر بازنصب/به‌روزرسانی شود
+// (مثل پوشه‌ی ابزارها که نسخه‌ی تازه ACL خودش را می‌آورد) ACE می‌رود ولی نشانه
+// می‌ماند. پس پیش از اعتماد به نشانه باید خودِ ACE سنجیده شود، وگرنه ابزارهای
+// آن پوشه با 0xC0000135 (STATUS_DLL_NOT_FOUND) مرده‌اند و هیچ‌وقت مجوز نمی‌گیرند.
+func sandboxACECovers(dir, sid, perm string) bool {
+	rights, ok := sandboxACERights(dir, sid)
+	if !ok {
+		return false
+	}
+	// F/M/RX همه خواندن+اجرا می‌دهند؛ (X) تنها حق عبور است.
+	if strings.Contains(rights, "(F)") || strings.Contains(rights, "(M)") {
+		return true
+	}
+	if strings.EqualFold(perm, sandboxPermTraverse) {
+		// هر ACE اختصاصی همین SID برای «عبور» کافی است.
+		return true
+	}
+	return strings.Contains(rights, "(RX)")
+}
+
 // sandboxGrantACE به SID سندباکس روی path دسترسی perm می‌دهد. recursive
 // یعنی ACE با وراثت (OI)(CI) و اعمال روی همه‌ی فرزندان موجود (/T) — لازم
 // است چون ویندوز ACE جدید را به فرزندانِ قدیمی خودکار اعمال نمی‌کند.
@@ -220,7 +277,10 @@ func sandboxGrantACE(sid, path, perm string, recursive bool) error {
 	if failed {
 		return nil
 	}
-	if done || grantMarkerOK(path, sid, perm) {
+	// نشانه فقط با تأیید واقعی ACE پذیرفته می‌شود: پوشه‌ای که بازنصب شده ACE
+	// را از دست می‌دهد ولی نشانه‌اش می‌ماند و بدون این تأیید هیچ‌وقت دوباره
+	// مجوز نمی‌گرفت.
+	if done || (grantMarkerOK(path, sid, perm) && sandboxACECovers(path, sid, perm)) {
 		sandboxGrantMu.Lock()
 		sandboxGranted[key] = true
 		sandboxGrantMu.Unlock()
