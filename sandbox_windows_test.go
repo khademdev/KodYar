@@ -10,8 +10,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -215,9 +217,18 @@ func TestSandboxRetriesFailedGrantAfterCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandbox identity: %v", err)
 	}
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "locked")
+	if merr := os.Mkdir(dir, 0o700); merr != nil {
+		t.Fatal(merr)
+	}
 	key := grantKey(dir, "RX")
 	oldRetry := sandboxGrantFailedRetryAfter
+	icacls := func(args ...string) (string, error) {
+		cmd := exec.Command("icacls", args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: flagNoWindow}
+		out, cerr := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), cerr
+	}
 	t.Cleanup(func() {
 		sandboxGrantFailedRetryAfter = oldRetry
 		_ = sandboxRemoveACE(sid, dir)
@@ -227,13 +238,35 @@ func TestSandboxRetriesFailedGrantAfterCooldown(t *testing.T) {
 		delete(sandboxGrantFailed, key)
 		sandboxGrantMu.Unlock()
 	})
-	_ = sandboxRemoveACE(sid, dir)
 
-	// ۱) شکست تازه: در مهلت، تلاش دوباره انجام نمی‌شود (هزینه‌ی icacls هر دستور).
-	sandboxGrantFailedRetryAfter = time.Hour
+	// ۱) شکست اول **واقعی** است، نه شبیه‌سازی: ACL پوشه را با SID ویژهٔ «OWNER
+	// RIGHTS» (S-1-3-4) به «فقط حذف» تغییر می‌دهیم. از آن به بعد حتی حق ضمنی
+	// مالک برای نوشتن DACL هم کار نمی‌کند (اندازه‌گیری شد)، پس خودِ
+	// `icacls /grant` با Access is denied شکست می‌خورد — همان چیزی که روی یک
+	// پوشهٔ ابزار موقتاً قفل‌شده رخ می‌دهد — در حالی که حق DELETE باقی می‌ماند
+	// تا بتوان همان پوشه را مثل بازنصب ابزار پاک و از نو ساخت.
+	sandboxGrantFailedRetryAfter = 1 * time.Second
+	if out, gerr := icacls(dir, "/inheritance:r"); gerr != nil {
+		t.Fatalf("icacls /inheritance:r: %v (%s)", gerr, out)
+	}
+	if out, gerr := icacls(dir, "/grant:r", "*S-1-3-4:(D)"); gerr != nil {
+		t.Fatalf("icacls /grant:r OWNER RIGHTS delete-only: %v (%s)", gerr, out)
+	}
+	gerr := sandboxGrantACE(sid, dir, "RX", true)
+	if gerr == nil {
+		t.Fatal("expected the real icacls grant to fail on a delete-only directory")
+	}
+	if !strings.Contains(gerr.Error(), "Access is denied") {
+		t.Fatalf("the first failure must be a real icacls denial, got: %v", gerr)
+	}
 	sandboxGrantMu.Lock()
-	sandboxGrantFailed[key] = time.Now()
+	_, failed := sandboxGrantFailed[key]
 	sandboxGrantMu.Unlock()
+	if !failed {
+		t.Fatal("a failed icacls grant must be recorded for the retry cooldown")
+	}
+
+	// ۲) در مهلت، همان شکست دوباره تلاش نمی‌شود (هزینه‌ی icacls هر دستور).
 	if err := sandboxGrantACE(sid, dir, "RX", true); err != nil {
 		t.Fatalf("grant within cooldown: %v", err)
 	}
@@ -241,8 +274,16 @@ func TestSandboxRetriesFailedGrantAfterCooldown(t *testing.T) {
 		t.Fatal("a fresh icacls failure must not be retried within the cooldown")
 	}
 
-	// ۲) همان شکست بعد از مهلت: در همین سشن، بدون ری‌استارت، دوباره تلاش می‌شود.
-	sandboxGrantFailedRetryAfter = 0
+	// ۳) همان مسیر قابل‌اعطا می‌شود (مثل بازنصب ابزار: پوشه پاک و دوباره ساخته
+	// می‌شود و ACL تازه از والد می‌گیرد)، مهلت هم می‌گذرد. حالا در همین سشن،
+	// بدون ری‌استارت، باید دوباره تلاش شود.
+	if rerr := os.Remove(dir); rerr != nil {
+		t.Fatalf("remove the delete-only directory (its DELETE right must allow this): %v", rerr)
+	}
+	if merr := os.Mkdir(dir, 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+	time.Sleep(sandboxGrantFailedRetryAfter + 200*time.Millisecond)
 	if err := sandboxGrantACE(sid, dir, "RX", true); err != nil {
 		t.Fatalf("grant after cooldown: %v", err)
 	}
@@ -256,7 +297,7 @@ func TestSandboxRetriesFailedGrantAfterCooldown(t *testing.T) {
 		t.Fatal("a successful retry must clear the failure cache")
 	}
 
-	// ۳) مسیر واقعی: ابزاری در همان پوشه بعد از تلاش دوباره اجرا می‌شود.
+	// ۴) مسیر واقعی: ابزاری در همان پوشه بعد از تلاش دوباره اجرا می‌شود.
 	src := filepath.Join(os.Getenv("SystemRoot"), "System32", "hostname.exe")
 	data, rerr := os.ReadFile(src)
 	if rerr != nil {
