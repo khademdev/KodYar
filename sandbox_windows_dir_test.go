@@ -160,15 +160,27 @@ func TestSandboxDirInComposite(t *testing.T) {
 	if err != nil || code != 0 || !strings.Contains(out, "inside.txt") || !strings.Contains(out, "done") {
 		t.Fatalf("dir && echo failed: code=%d err=%v out=%q", code, err, out)
 	}
-	// این زنجیره باید یک فرمان خارجی واقعی را هم با dir ترکیب کند. عمداً
-	// git است (نه go): روی رانرهای GitHub، go داخل سندباکس با
-	// «GOROOT is not set» می‌میرد چون نسخه‌ی trimmed است، و این همان
-	// پیش‌نیاز محیطی مستند (\Device\Null + env) است، نه باگ این تست.
-	out, code, err = runSandboxedShell(context.Background(), ws, `echo start && dir && git --version`, 120*time.Second, nil, pol)
-	if strings.Contains(out, "could not open '/dev/null'") && strings.Contains(out, "Permission denied") {
-		skipOrFailNulGrant(t, "git cannot open the NUL device inside AppContainer on this boot — run scripts/grant-sandbox-nul.ps1")
+	// این زنجیره باید یک فرمان خارجی واقعی را هم با dir ترکیب کند و آن فرمان
+	// واقعاً با توکن AppContainer اجرا شود. عمداً «cmd /c ver» است، نه git:
+	//   - خودِ برنامه هر زنجیره‌ای که git دارد بیرون از AppContainer اجرا
+	//     می‌کند (استثنای مستند MSYS در sandbox.go؛ dir/echo «همراه بی‌خطر»
+	//     git هستند). پس اجرای git داخل کانتینر مسیری نیست که کاربر طی کند و
+	//     TestSandboxMSYSExemption همین تصمیم را پین می‌کند.
+	//   - اجرای مستقیم (بدون cmd) یک فایل MSYS به این وابسته است که پوشه‌ی
+	//     نصب git برای SID سندباکس خواندنی باشد. روی نصبی که در پروفایل
+	//     کاربر است (مثل git همراه ابزارها در AppData\Local\Programs) هیچ
+	//     ACEای برای AppContainer ندارد؛ آن‌وقت Loader با 0xC0000135
+	//     (STATUS_DLL_NOT_FOUND) می‌میرد — همان شکستی که این تست قبلاً روی
+	//     چنین ماشینی می‌داد و مسیر skip (که فقط پیام مجوز NUL را می‌شناخت)
+	//     آن را به‌اشتباه «باگ کد» نشان می‌داد.
+	// cmd.exe از System32 است، برای AppContainer خواندنی است و یک فرزند
+	// خارجی واقعی است؛ پس خروجی «Microsoft Windows [Version …]» ثابت می‌کند
+	// segment غیرداخلی از همان مسیر CreateProcess سندباکس اجرا شده است.
+	if _, _, direct := sandboxLaunchTarget("cmd /c ver", ws); !direct {
+		t.Fatal("cmd /c ver must be a real external child (direct launch), not a builtin or a cmd wrapper")
 	}
-	if err != nil || code != 0 || !strings.Contains(out, "start") || !strings.Contains(out, "inside.txt") || !strings.Contains(out, "git version") {
+	out, code, err = runSandboxedShell(context.Background(), ws, `echo start && dir && cmd /c ver`, 120*time.Second, nil, pol)
+	if err != nil || code != 0 || !strings.Contains(out, "start") || !strings.Contains(out, "inside.txt") || !strings.Contains(out, "Microsoft Windows") {
 		t.Fatalf("dir+external chain failed: code=%d err=%v out=%q", code, err, out)
 	}
 	out, code, _ = runSandboxedShell(context.Background(), ws, `dir .. && echo leaked`, 60*time.Second, nil, pol)

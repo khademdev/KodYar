@@ -27,6 +27,13 @@ func TestSandboxMSYSExemption(t *testing.T) {
 	if p := app.sandboxPolicyForCommand(ws, "git status && go version"); p == nil {
 		t.Fatal("mixed git+other commands must stay sandboxed")
 	}
+	// dir/echo «همراه بی‌خطر» git هستند، پس این ترکیب هم معاف است: همان
+	// دستوری که TestSandboxDirInComposite قبلاً به‌زور داخل AppContainer
+	// اجرا می‌کرد و روی نصب‌های کاربری git (بدون ACE برای AppContainer) با
+	// 0xC0000135 می‌مرد. اجرای git داخل کانتینر مسیر محصول نیست.
+	if p := app.sandboxPolicyForCommand(ws, "echo start && dir && git --version"); p != nil {
+		t.Fatal("a dir/echo + git composite is a documented MSYS exemption and must not run in AppContainer")
+	}
 	// cygpath فقط به‌عنوان دستور تنها و read-only معاف است.
 	if p := app.sandboxPolicyForCommand(ws, "cygpath -w ."); p != nil {
 		t.Fatal("read-only cygpath must be exempt so paths can be converted")
@@ -47,13 +54,15 @@ func TestSandboxMSYSExemption(t *testing.T) {
 
 func TestSandboxMSYSExemptDetection(t *testing.T) {
 	cases := map[string]bool{
-		"git status":                    true,
-		"git log | findstr fix":         true,
-		"git.exe commit -m x":           true,
-		"go version":                    false,
-		"git status && go build ./...":  false,
-		"git status & rm -rf build":     false,
-		"git checkout -- . && del /q x": false,
+		"git status":                         true,
+		"git log | findstr fix":              true,
+		"git.exe commit -m x":                true,
+		"go version":                         false,
+		"git status && go build ./...":       false,
+		"git status & rm -rf build":          false,
+		"git checkout -- . && del /q x":      false,
+		"echo start && dir && git --version": true,
+		"echo start && dir && go version":    false,
 		// cygpath: فقط تک‌دستورِ بدون تغییرمسیر/pipe معاف است.
 		"cygpath -w .":               true,
 		"cygpath.exe -u C:\\Windows": true,

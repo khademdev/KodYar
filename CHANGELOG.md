@@ -24,6 +24,23 @@
   `TestFuzzWorkflowStaysOffThePRPath` ماتریس را با تارگت‌های واقعی همگام و
   نبود `continue-on-error`/artifact را پین می‌کنند.
 
+### سندباکس
+- **تست زنجیره‌ی `dir` + فرمان خارجی صادق شد (`TestSandboxDirInComposite`):** این
+  تست `echo start && dir && git --version` را با یک `sandboxPolicy` اجباری داخل
+  AppContainer اجرا می‌کرد و روی ماشینی که `git` از PATH به نصبی در پروفایل کاربر
+  (بدون ACE برای AppContainer) می‌رسد با `3221225781` = `0xC0000135`
+  (`STATUS_DLL_NOT_FOUND`) قرمز می‌شد — نه پیام مجوز NUL، پس مسیر
+  `skipOrFailNulGrant` هم آن را نمی‌گرفت و تفاوت محیطی شبیه باگ کد دیده می‌شد.
+  علت اندازه‌گیری و مستند شد: Loader نمی‌تواند DLLهای `git.exe` را از پوشه‌ای
+  بخواند که SID سندباکس به آن دسترسی ندارد، و خودِ برنامه هر ترکیب git با
+  همراه‌های بی‌خطر مثل `dir`/`echo` را طبق استثنای مستند MSYS بیرون از کانتینر
+  اجرا می‌کند. حالا تست همان ادعای واقعی را می‌سنجد: یک فرزند خارجی واقعی از
+  System32 (`cmd /c ver`، با تأیید `sandboxLaunchTarget` که اجرای مستقیم است، نه
+  builtin) با توکن AppContainer اجرا می‌شود و خروجی `Microsoft Windows [Version …]`
+  دیده می‌شود. معاف‌بودن همان ترکیب `dir`/`echo` + git هم در
+  `TestSandboxMSYSExemption`/`TestSandboxMSYSExemptDetection` پین شد؛ هیچ skip یا
+  ادعای CI تضعیف نشد.
+
 ## 1.1.0 — پرامپت راستگو، آداپتر سرویس‌دهنده، پروتکل متنی ابزار و انتشار قابل‌اعتماد (۲۰۲۶-۱۱-۲۹)
 
 این نسخه سه محور را کامل می‌کند. **۱) پرامپت و ابزارها با واقعیت هم‌خوان شدند:** جملهٔ
