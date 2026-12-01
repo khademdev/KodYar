@@ -184,6 +184,24 @@ func TestSandboxRegrantsStaleMarker(t *testing.T) {
 	if rerr != nil || code != 0 || strings.TrimSpace(out) == "" {
 		t.Fatalf("a tool in the re-granted directory must run in the sandbox: code=%x err=%v out=%q", uint32(code), rerr, out)
 	}
+
+	// همان سنجش برای کش درون‌حافظه‌ای: ACE را می‌بریم (بازنصب وسط همین سشن)
+	// ولی sandboxGranted دست‌نخورده می‌ماند؛ اعطای بعدی باید دوباره بنویسد،
+	// وگرنه پوشه تا پایان اجرا با 0xC0000135 قفل می‌ماند.
+	_ = sandboxRemoveACE(sid, dir)
+	if sandboxACECovers(dir, sid, "RX") {
+		t.Fatal("precondition: the ACE must be gone before the cached-grant check")
+	}
+	if err := sandboxGrantACE(sid, dir, "RX", true); err != nil {
+		t.Fatalf("cached grant: %v", err)
+	}
+	if !sandboxACECovers(dir, sid, "RX") {
+		t.Fatal("a stale in-memory grant cache must not stop re-granting the missing ACE")
+	}
+	out, code, rerr = runSandboxedShell(context.Background(), ws, `"`+exe+`"`, 90*time.Second, nil, pol)
+	if rerr != nil || code != 0 || strings.TrimSpace(out) == "" {
+		t.Fatalf("a tool must keep running after a mid-session re-grant: code=%x err=%v out=%q", uint32(code), rerr, out)
+	}
 }
 
 // TestSandboxTraversePermAccepted رگرسیون فرم حق «عبور»: icacls حق X را فقط

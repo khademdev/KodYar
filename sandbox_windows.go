@@ -201,61 +201,65 @@ func writeGrantMarker(path, sid, perm string) {
 	_ = os.WriteFile(filepath.Join(sandboxCacheDir(), markerName(path, perm)), []byte(sid+"\n"+filepath.Clean(path)), 0o600)
 }
 
-// sandboxACERights حقوقی را که ACL این پوشه به SID سندباکس می‌دهد برمی‌گرداند
-// (مثل «(OI)(CI)(RX)»). خودِ توکن‌های حقوق انگلیسی‌اند، پس این بررسی مستقل از
-// زبان ویندوز است؛ فقط باید خطی پیدا شود که خودِ SID روی آن است.
-func sandboxACERights(dir, sid string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "icacls", dir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: flagNoWindow}
-	out, err := cmd.Output()
-	if err != nil {
-		return "", false
+// sandboxAccessMask بیت‌هایی را که perm لازم دارد برمی‌گرداند؛ ۰ یعنی «هر ACE
+// اختصاصی همین SID کافی است» (حق عبور).
+func sandboxAccessMask(perm string) uint32 {
+	switch {
+	case strings.EqualFold(perm, sandboxPermTraverse):
+		return 0
+	case strings.Contains(perm, "F") || strings.Contains(perm, "M"):
+		return uint32(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE | windows.FILE_GENERIC_WRITE)
+	default:
+		return uint32(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, sid) {
-			continue
-		}
-		var rights strings.Builder
-		for {
-			i := strings.Index(line, "(")
-			if i < 0 {
-				break
-			}
-			j := strings.Index(line[i:], ")")
-			if j < 0 {
-				break
-			}
-			rights.WriteString(line[i : i+j+1])
-			line = line[i+j+1:]
-		}
-		if rights.Len() > 0 {
-			return rights.String(), true
-		}
-	}
-	return "", false
 }
 
-// sandboxACECovers آیا ACE موجودِ همین SID حق perm را می‌دهد؟ نشانه‌ی ماندگار
-// (marker) فقط می‌گوید «قبلاً اعطا شد»؛ اگر همان مسیر بازنصب/به‌روزرسانی شود
-// (مثل پوشه‌ی ابزارها که نسخه‌ی تازه ACL خودش را می‌آورد) ACE می‌رود ولی نشانه
-// می‌ماند. پس پیش از اعتماد به نشانه باید خودِ ACE سنجیده شود، وگرنه ابزارهای
-// آن پوشه با 0xC0000135 (STATUS_DLL_NOT_FOUND) مرده‌اند و هیچ‌وقت مجوز نمی‌گیرند.
-func sandboxACECovers(dir, sid, perm string) bool {
-	rights, ok := sandboxACERights(dir, sid)
-	if !ok {
+// sandboxACECovers آیا DACL این پوشه به همین SID حق perm را می‌دهد؟
+//
+// این سنجش درون‌فرایندی است (GetNamedSecurityInfo، بدون اجرای icacls) چون در
+// مسیر داغِ هر دستور هم اجرا می‌شود. راستی‌آزمایی لازم است چون هر دو کش —
+// نشانه‌ی ماندگار روی دیسک و کش درون‌حافظه‌ای sandboxGranted — می‌توانند از
+// واقعیت جا بمانند: اگر همان مسیر ابزار بازنصب/به‌روزرسانی شود (نسخه‌ی تازه
+// ACL خودش را می‌آورد) ACE می‌رود ولی هر دو کش می‌مانند، و آن‌وقت ابزارهای آن
+// پوشه تا پایان سشن با 0xC0000135 (STATUS_DLL_NOT_FOUND) مرده‌اند.
+func sandboxACECovers(dir, sidStr, perm string) bool {
+	dir = strings.TrimSpace(dir)
+	sidStr = strings.TrimSpace(sidStr)
+	if dir == "" || sidStr == "" {
 		return false
 	}
-	// F/M/RX همه خواندن+اجرا می‌دهند؛ (X) تنها حق عبور است.
-	if strings.Contains(rights, "(F)") || strings.Contains(rights, "(M)") {
-		return true
+	want, err := windows.StringToSid(sidStr)
+	if err != nil {
+		return false
 	}
-	if strings.EqualFold(perm, sandboxPermTraverse) {
-		// هر ACE اختصاصی همین SID برای «عبور» کافی است.
-		return true
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		return false
 	}
-	return strings.Contains(rights, "(RX)")
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return false
+	}
+	need := sandboxAccessMask(perm)
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil || ace == nil {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue // ACE رد/DENY حق نمی‌دهد؛ فقط ACEهای allow بررسی می‌شوند.
+		}
+		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue // inherit-only روی خودِ این شیء اعمال نمی‌شود.
+		}
+		if !windows.EqualSid((*windows.SID)(unsafe.Pointer(&ace.SidStart)), want) {
+			continue
+		}
+		if need == 0 || uint32(ace.Mask)&need == need {
+			return true
+		}
+	}
+	return false
 }
 
 // sandboxGrantACE به SID سندباکس روی path دسترسی perm می‌دهد. recursive
@@ -277,9 +281,15 @@ func sandboxGrantACE(sid, path, perm string, recursive bool) error {
 	if failed {
 		return nil
 	}
-	// نشانه فقط با تأیید واقعی ACE پذیرفته می‌شود: پوشه‌ای که بازنصب شده ACE
-	// را از دست می‌دهد ولی نشانه‌اش می‌ماند و بدون این تأیید هیچ‌وقت دوباره
-	// مجوز نمی‌گرفت.
+	// هر دو کش فقط با تأیید واقعی ACE پذیرفته می‌شوند. کش درون‌حافظه هم مثل
+	// نشانه می‌تواند کهنه شود: اگر پوشه‌ی یک ابزار وسط همین سشن بازنصب شود،
+	// ACE می‌رود ولی `done` می‌ماند و تا پایان اجرا با 0xC0000135 قفل می‌شد.
+	if done && !sandboxACECovers(path, sid, perm) {
+		sandboxGrantMu.Lock()
+		delete(sandboxGranted, key)
+		sandboxGrantMu.Unlock()
+		done = false
+	}
 	if done || (grantMarkerOK(path, sid, perm) && sandboxACECovers(path, sid, perm)) {
 		sandboxGrantMu.Lock()
 		sandboxGranted[key] = true
