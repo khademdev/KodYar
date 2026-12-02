@@ -679,7 +679,9 @@ via setup-go. (Not executed locally — validated by offline YAML parse
 and reading the Wails build-tag sources.)
 
 `.github/workflows/fuzz.yml` runs the 11 `Fuzz*` targets nightly (`schedule`
-at 02:00 UTC, plus `workflow_dispatch` with an optional `fuzztime`) and never
+at 15:00 UTC (18:30 Tehran, i.e. ~14.5h before the 09:00 workday, since GitHub
+delays scheduled runs by hours), plus `workflow_dispatch` with an optional
+`fuzztime`) and never
 on pushes or pull requests, so the fast feedback path keeps its runtime. One
 matrix job per target (`fail-fast: false`), each `go test -run '^$' -fuzz
 '^Target$' -fuzztime 90s .`; the corpus lives in a workspace-local `GOCACHE`
