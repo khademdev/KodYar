@@ -1,3 +1,16 @@
+## Unreleased
+
+### ابزارها
+- **پیدا کردن Edge در چیدمان `EdgeCore`:** ابزار مرورگر فقط
+  `Microsoft\Edge\Application\msedge.exe` را می‌گشت، ولی بعضی نصب‌های ویندوز
+  Edge را نسخه‌به‌نسخه زیر `Microsoft\EdgeCore\<version>\msedge.exe`
+  می‌گذارند؛ نتیجه خطای گمراه‌کنندهٔ «no Chrome, Edge or Chromium installation
+  found» روی ماشینی بود که خودِ Edge را داشت (همان خطایی که ایجنت را از
+  پیش‌نمایش بازی محلی بازداشت). حالا همهٔ نسخه‌های `EdgeCore` (جدیدترین اول)
+  هم کاندید می‌شوند؛ بدون هیچ دانلود یا وابستگی تازه. تست‌ها:
+  `TestEdgeCoreCandidatesAreVersionedAndOrdered`،
+  `TestFindBrowserExecutableFindsEdgeCoreInstall`.
+
 ## 1.2.0 — اعتبارسنجی شمای ابزار، سندباکس مطمئن و fuzz شبانه (۲۰۲۶-۱۲-۰۲)
 
 این نسخه سه محور را می‌بندد. **۱) ابزارها پیش از ارسال اعتبارسنجی می‌شوند:** یک

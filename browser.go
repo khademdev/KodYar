@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -258,6 +259,13 @@ func browserExecutableCandidates() []string {
 				filepath.Join(r, "Chromium", "Application", "chrome.exe"),
 			)
 		}
+		// بعضی نصب‌های ویندوز Edge را نسخه‌به‌نسخه زیر
+		// Microsoft\EdgeCore\<version>\msedge.exe می‌گذارند، نه در
+		// Microsoft\Edge\Application؛ بدون این، ابزار می‌گفت «Edge نصب نیست»
+		// در حالی که exe روی دیسک بود.
+		for _, r := range roots {
+			out = append(out, edgeCoreCandidates(filepath.Join(r, "Microsoft", "EdgeCore"))...)
+		}
 	case "darwin":
 		out = append(out,
 			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -270,6 +278,28 @@ func browserExecutableCandidates() []string {
 				out = append(out, p)
 			}
 		}
+	}
+	return out
+}
+
+// edgeCoreCandidates پوشه‌های نسخه‌دار EdgeCore را برمی‌گرداند (نسخه‌ها
+// نزولی، چون findBrowserExecutable اولین فایل موجود را برمی‌دارد). شماره‌ی
+// نسخه‌های Edge سه‌رقمی‌اند، پس مقایسه‌ی رشته‌ای همان ترتیب عددی است.
+func edgeCoreCandidates(base string) []string {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, filepath.Join(base, n, "msedge.exe"))
 	}
 	return out
 }
