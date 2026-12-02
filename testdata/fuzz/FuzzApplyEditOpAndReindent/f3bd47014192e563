@@ -1,0 +1,4 @@
+go test fuzz v1
+string("خط دوم")
+string(" ")
+string("\xd8")

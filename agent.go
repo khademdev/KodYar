@@ -1404,6 +1404,12 @@ func applyEditOp(rel, src string, op editOp) (out string, count int, strategy st
 	if oldStr == "" {
 		return "", 0, "", "old_string is empty."
 	}
+	// بایت‌های UTF-8 نامعتبر (مثل سرِ یک دنباله‌ی دوبایتی بدون ادامه) نباید
+	// در فایل نوشته شوند: فایلِ سالم با یک ویرایش خراب می‌شد. رد می‌شود،
+	// نه ترمیم — بازنویسیِ خودکار بدنه‌ی کد جزو وظیفه‌ی ویرایش نیست.
+	if !utf8.ValidString(oldStr) || !utf8.ValidString(op.newStr) {
+		return "", 0, "", fmt.Sprintf("old_string/new_string must be valid UTF-8; the edit would write broken text into '%s'. The file was not changed — resend the edit with plain text.", rel)
+	}
 	// سطح ۱: تطبیق دقیق — رفتار همیشگی، بدون هیچ تغییری
 	if cnt := strings.Count(src, oldStr); cnt > 0 {
 		if cnt > 1 && !op.replaceAll {

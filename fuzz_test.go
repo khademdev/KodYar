@@ -244,12 +244,28 @@ func FuzzCommandCompositionNeverLoosens(f *testing.F) {
 		sep := seps[int(sepIdx)%len(seps)]
 		joined := a + " " + sep + " " + b
 		ej := evalWith(flavor, joined, nil)
-		if ej.decision == permAllow {
-			ea := evalWith(flavor, a, nil)
-			eb := evalWith(flavor, b, nil)
-			if ea.decision != permAllow || eb.decision != permAllow {
-				t.Fatalf("RELAXATION: eval(%q, %v)=allow but parts are %s/%s",
-					joined, flavor, d(ea.decision), d(eb.decision))
+		if ej.decision != permAllow {
+			return
+		}
+		// فقط جزءهایی سنجیده می‌شوند که در دستور ترکیبی «واقعاً اجرا می‌شوند»:
+		// در POSIX ‎# || 0‎ یک توضیح است و «0» هرگز اجرا نمی‌شود، پس allow بودن
+		// آن شل‌شدن نیست. خاصیت امنیتی دست‌نخورده است: هر جزئی که از دلِ دستور
+		// ترکیبی اجرا می‌شود باید به‌تنهایی هم مجاز باشد.
+		pc, ok := parseShellCommand(joined, flavor)
+		if !ok {
+			t.Fatalf("eval allowed an unparsable command: %q", joined)
+		}
+		executed := make(map[string]bool, len(pc.simples))
+		for i := range pc.simples {
+			executed[normalizeSegment(pc.simples[i].view())] = true
+		}
+		for _, part := range []string{a, b} {
+			if strings.TrimSpace(part) == "" || !executed[normalizeSegment(part)] {
+				continue
+			}
+			if ep := evalWith(flavor, part, nil); ep.decision != permAllow {
+				t.Fatalf("RELAXATION: eval(%q, %v)=allow but executed part %q is %s",
+					joined, flavor, part, d(ep.decision))
 			}
 		}
 	})

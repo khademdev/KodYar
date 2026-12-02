@@ -238,6 +238,12 @@ func validateHistory(history []chatMessage) ([]chatMessage, []string) {
 	// گذر ۱ — نقش‌ها، system و محتوای خالی
 	pass1 := make([]chatMessage, 0, len(history))
 	for i, m := range history {
+		// ترمیم UTF-8 نامعتبر: JSON آن را بی‌صدا با U+FFFD عوض می‌کند و
+		// مدل متنِ خراب/نصفه می‌بیند؛ اینجا صریح و قطعی ترمیم می‌شود.
+		if s, isStr := m.Content.(string); isStr && !utf8.ValidString(s) {
+			m.Content = strings.ToValidUTF8(s, "\uFFFD")
+			problems = append(problems, fmt.Sprintf("history: invalid UTF-8 in #%d content replaced with U+FFFD", i))
+		}
 		switch m.Role {
 		case "system":
 			if len(pass1) == 0 {

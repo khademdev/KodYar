@@ -434,6 +434,11 @@ var htmlBlockTags = map[string]bool{
 // collapseHTMLWhitespace فاصله‌های سفید HTML را به یک فاصله فشرده می‌کند —
 // نویسه‌های صفر-عرض (مثل ZWNJ) «فاصله سفید» نیستند و بایت‌به‌بایت می‌مانند.
 func collapseHTMLWhitespace(s string) string {
+	// NUL در HTML خراب/باینری دیده می‌شود؛ نویسه‌ی متن نیست و باید حذف شود
+	// (وگرنه در متنِ تحویلی به مدل/فایل می‌ماند).
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
 	return strings.Join(strings.Fields(s), " ")
 }
 
@@ -537,7 +542,7 @@ func htmlToReadableText(body string) string {
 				for {
 					k, v, more := tz.TagAttr()
 					if string(k) == "href" {
-						pendingHref = string(v)
+						pendingHref = strings.ReplaceAll(string(v), "\x00", "")
 						linkText.Reset()
 						break
 					}
