@@ -1450,7 +1450,14 @@ func applyEditOp(rel, src string, op editOp) (out string, count int, strategy st
 				strategy += "; replacement re-indented from " + from + " to " + to
 			}
 		}
-		return applyEditRegions(src, newForRegions, regions), len(regions), strategy, ""
+		res := applyEditRegions(src, newForRegions, regions)
+		if res == src {
+			// تطبیقِ سهل‌گیرانه ممکن است به متنی برسد که جایگزینی با آن یکسان
+			// است (مثل ‎"0 "‎ → ‎"0"‎)؛ «۱ جایگزینی» بدون تغییرِ فایل گزارش
+			// نمی‌شود.
+			return "", 0, "", fmt.Sprintf("old_string matched in '%s' only after %s, but the replacement is identical to the matched text — nothing would change, so the file was left as is.", rel, lv.name)
+		}
+		return res, len(regions), strategy, ""
 	}
 
 	return "", 0, "", "old_string not found in '" + rel + "' even with tolerant matching " +
