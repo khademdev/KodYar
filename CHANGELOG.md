@@ -1,4 +1,9 @@
-## Unreleased
+## 1.2.1 — پیدا کردن Edge نسخه‌دار و پشتیبانی Brave (۲۰۲۶-۱۲-۰۲)
+
+ابزار مرورگر (باز کردن آدرس، کنسول و اسکرین‌شات) فقط مسیرهای متعارف مرورگر را
+می‌گشت و روی ماشینی که Edge را در چیدمان «نسخه‌به‌نسخه»ی ویندوز داشت — و
+نسخهٔ پرتابل Brave — پیام گمراه‌کنندهٔ «no Chrome, Edge or Chromium installation
+found» می‌داد، حتی وقتی مرورگر روی دیسک بود. حالا هر سه اصلاح شده است.
 
 ### ابزارها
 - **پیدا کردن Edge در چیدمان `EdgeCore`:** ابزار مرورگر فقط
@@ -10,6 +15,16 @@
   هم کاندید می‌شوند؛ بدون هیچ دانلود یا وابستگی تازه. تست‌ها:
   `TestEdgeCoreCandidatesAreVersionedAndOrdered`،
   `TestFindBrowserExecutableFindsEdgeCoreInstall`.
+- **ترتیب نسخه‌ها عددی است، نه رشته‌ای:** نسخه‌های `EdgeCore` با مقایسهٔ
+  رشته‌ای مرتب می‌شدند، پس `99.0.1.2` جلوتر از `158.0.4370.45` می‌نشست و
+  ممکن بود قدیمی‌ترین نسخه انتخاب شود؛ حالا هر بخش عددی مقایسه می‌شود
+  (`versionGreater`، تست `TestVersionGreaterIsNumeric`).
+- **پشتیبانی Brave:** Brave هم مرورگر Chromium با CDP است؛ کاندید شد روی
+  ویندوز (`BraveSoftware\Brave-Browser\Application\brave.exe` در
+  `Program Files`، `Program Files (x86)` و `LOCALAPPDATA`)، مک
+  (`/Applications/Brave Browser.app`) و لینوکس (`brave-browser`/`brave` در
+  PATH). پیام خطای «مرورگر پیدا نشد» هم Brave را نام می‌برد. تست:
+  `TestBrowserCandidatesIncludeBrave`.
 
 ## 1.2.0 — اعتبارسنجی شمای ابزار، سندباکس مطمئن و fuzz شبانه (۲۰۲۶-۱۲-۰۲)
 
