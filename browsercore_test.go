@@ -12,7 +12,9 @@ import (
 // کاندید شوند (findBrowserExecutable اولین موجود را برمی‌دارد).
 func TestEdgeCoreCandidatesAreVersionedAndOrdered(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "EdgeCore")
-	for _, v := range []string{"158.0.4370.45", "160.0.1.2"} {
+	// 99 عمداً امده تا مقایسهٔ رشتهای را بگیرد: "99" بزرگتر از "158" است،
+	// ولی نسخهٔ 158 جدیدتر است.
+	for _, v := range []string{"158.0.4370.45", "99.0.1.2", "160.0.1.2"} {
 		dir := filepath.Join(base, v)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -30,6 +32,7 @@ func TestEdgeCoreCandidatesAreVersionedAndOrdered(t *testing.T) {
 	want := []string{
 		filepath.Join(base, "160.0.1.2", "msedge.exe"),
 		filepath.Join(base, "158.0.4370.45", "msedge.exe"),
+		filepath.Join(base, "99.0.1.2", "msedge.exe"),
 	}
 	if len(got) != len(want) {
 		t.Fatalf("edgeCoreCandidates = %v, want %v", got, want)
@@ -39,6 +42,44 @@ func TestEdgeCoreCandidatesAreVersionedAndOrdered(t *testing.T) {
 			t.Fatalf("candidate %d = %q, want %q (newest first)", i, got[i], want[i])
 		}
 	}
+}
+
+// TestVersionGreaterIsNumeric — مقایسهٔ نسخه باید عددی باشد، نه رشته‌ای
+// ("158" جدیدتر از "99" است).
+func TestVersionGreaterIsNumeric(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"158.0.4370.45", "99.0.1.2", true},
+		{"99.0.1.2", "158.0.4370.45", false},
+		{"1.2.10", "1.2.9", true},
+		{"160.0.1.2", "160.0.1.2", false},
+		{"160.0.1", "160.0.1.2", false},
+		{"beta", "alpha", true},
+	}
+	for _, c := range cases {
+		if got := versionGreater(c.a, c.b); got != c.want {
+			t.Errorf("versionGreater(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// TestBrowserCandidatesIncludeBrave — Brave هم مرورگر Chromium است و باید
+// کاندید باشد (ویندوز: BraveSoftware\Brave-Browser\Application\brave.exe).
+func TestBrowserCandidatesIncludeBrave(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows-specific install layout")
+	}
+	root := t.TempDir()
+	t.Setenv("ProgramFiles", root)
+	want := filepath.Join(root, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+	for _, got := range browserExecutableCandidates() {
+		if got == want {
+			return
+		}
+	}
+	t.Fatalf("Brave candidate %q missing from browserExecutableCandidates()", want)
 }
 
 // TestEdgeCoreCandidatesMissingDir — نبودِ پوشه باید فهرست خالی بدهد، نه خطا.

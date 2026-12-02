@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -257,6 +258,7 @@ func browserExecutableCandidates() []string {
 				filepath.Join(r, "Google", "Chrome", "Application", "chrome.exe"),
 				filepath.Join(r, "Microsoft", "Edge", "Application", "msedge.exe"),
 				filepath.Join(r, "Chromium", "Application", "chrome.exe"),
+				filepath.Join(r, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
 			)
 		}
 		// بعضی نصب‌های ویندوز Edge را نسخه‌به‌نسخه زیر
@@ -271,9 +273,10 @@ func browserExecutableCandidates() []string {
 			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 		)
 	default:
-		for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"} {
+		for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser", "brave"} {
 			if p, err := exec.LookPath(name); err == nil {
 				out = append(out, p)
 			}
@@ -283,8 +286,9 @@ func browserExecutableCandidates() []string {
 }
 
 // edgeCoreCandidates پوشه‌های نسخه‌دار EdgeCore را برمی‌گرداند (نسخه‌ها
-// نزولی، چون findBrowserExecutable اولین فایل موجود را برمی‌دارد). شماره‌ی
-// نسخه‌های Edge سه‌رقمی‌اند، پس مقایسه‌ی رشته‌ای همان ترتیب عددی است.
+// نزولی، چون findBrowserExecutable اولین فایل موجود را برمی‌دارد). مقایسهٔ
+// نسخه عددی است، نه رشته‌ای: ترتیب رشته‌ای «99» را بعد از «158» می‌گذاشت و
+// سراغ نسخهٔ قدیمی‌تر می‌رفت.
 func edgeCoreCandidates(base string) []string {
 	entries, err := os.ReadDir(base)
 	if err != nil {
@@ -296,12 +300,41 @@ func edgeCoreCandidates(base string) []string {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	sort.Slice(names, func(i, j int) bool { return versionGreater(names[i], names[j]) })
 	out := make([]string, 0, len(names))
 	for _, n := range names {
 		out = append(out, filepath.Join(base, n, "msedge.exe"))
 	}
 	return out
+}
+
+// versionGreater نسخه‌ی a را «جدیدتر» از b می‌گوید، با مقایسهٔ عددی هر بخش و
+// در صورت شکست تجزیه، مقایسهٔ رشته‌ای (پس نام‌های غیرعدادی هم ترتیب پایدار
+// دارند).
+func versionGreater(a, b string) bool {
+	as := strings.Split(a, ".")
+	bs := strings.Split(b, ".")
+	n := len(as)
+	if len(bs) < n {
+		n = len(bs)
+	}
+	for i := 0; i < n; i++ {
+		ai, aerr := strconv.Atoi(as[i])
+		bi, berr := strconv.Atoi(bs[i])
+		if aerr == nil && berr == nil {
+			if ai != bi {
+				return ai > bi
+			}
+			continue
+		}
+		if as[i] != bs[i] {
+			return as[i] > bs[i]
+		}
+	}
+	if len(as) != len(bs) {
+		return len(as) > len(bs)
+	}
+	return a > b
 }
 
 // findBrowserExecutable اولین مرورگر موجود را برمی‌گرداند.
@@ -311,7 +344,7 @@ func findBrowserExecutable() (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("no Chrome, Edge or Chromium installation found; install one, or set KODYAR_BROWSER_PATH to its executable")
+	return "", fmt.Errorf("no Chrome, Edge, Brave or Chromium installation found; install one, or set KODYAR_BROWSER_PATH to its executable")
 }
 
 // parseDevToolsURL خط «DevTools listening on ws://…» را از stderr می‌خواند.
