@@ -242,6 +242,10 @@ func planToolCalls(calls []apiToolCall, guard *toolLoopGuard) (tasks []toolBatch
 // سگمنت‌ها خودشان به ترتیب اصلی و پشت‌سرهم اجرا می‌شوند. خروجی همیشه به
 // ترتیب اصلی است. همه‌ی گوروتین‌ها پیش از بازگشت join می‌شوند.
 func (a *App) executeToolCalls(ctx context.Context, convID string, tasks []toolBatchTask, truncated bool, exec toolExecFn) []toolCallOutcome {
+	// نگهبانِ «رد شدن یک نوشتن» برای همین دور (roundreject.go): هر نوشتن
+	// بعدی در همین دسته، پس از رد شدن یکی، اجرا نمی‌شود.
+	ctx, _ = withRoundRejectGuard(ctx)
+	sequentialWrites := a.roundWritesMayAskUser(tasks)
 	outcomes := make([]toolCallOutcome, len(tasks))
 	for i := 0; i < len(tasks); {
 		if !tasks[i].exec {
@@ -267,6 +271,14 @@ func (a *App) executeToolCalls(ctx context.Context, convID string, tasks []toolB
 			a.runParallelSegmentLimit(ctx, convID, tasks[i:j], outcomes[i:j], truncated, exec, false, parallelTaskLimitFn())
 			i = j
 		case isParallelWriteTool(name):
+			if sequentialWrites {
+				// کاربر ممکن است یکی از این نوشتن‌ها را رد کند؛ ترتیبی و به
+				// ترتیب اصلی اجرا می‌شوند تا رد شدن یکی، بقیه را متوقف کند
+				// (و هیچ فایلی پس از آن رد، نوشته نشود).
+				outcomes[i] = a.runToolCall(ctx, convID, tasks[i], truncated, exec)
+				i++
+				continue
+			}
 			ws := ""
 			if a.settings != nil {
 				ws = strings.TrimSpace(a.settings.WorkspacePath)
@@ -302,6 +314,49 @@ func (a *App) executeToolCalls(ctx context.Context, convID string, tasks []toolB
 		}
 	}
 	return outcomes
+}
+
+// roundWritesMayAskUser آیا ممکن است کاربر در این دور یکی از نوشتن‌ها را
+// رد کند؟ اگر بله، نوشتن‌های دور ترتیبی اجرا می‌شوند (توقف پس از اولین رد).
+// در حالت auto بدون پرسش، نوشتن‌های مستقل مثل قبل هم‌زمان می‌روند؛ ولی دوری
+// که حذف دارد یا مسیر محافظت‌شده را لمس می‌کند همیشه ترتیبی است، چون همان
+// حالت auto هم برای این‌ها مودال نشان می‌دهد.
+func (a *App) roundWritesMayAskUser(tasks []toolBatchTask) bool {
+	a.mu.Lock()
+	mode := a.editModeLocked()
+	a.mu.Unlock()
+	if mode == "review_each" {
+		return true
+	}
+	for _, t := range tasks {
+		if !t.exec {
+			continue
+		}
+		switch t.call.Function.Name {
+		case "write_file", "edit_file":
+			if a.pathIsProtected(toolArgString(t.call, "path")) {
+				return true
+			}
+		case "move_path":
+			if a.pathIsProtected(toolArgString(t.call, "from")) || a.pathIsProtected(toolArgString(t.call, "to")) {
+				return true
+			}
+		case "delete_path":
+			// حذف پوشه یا فایل بزرگ حتی در حالت auto می‌پرسد.
+			return true
+		}
+	}
+	return false
+}
+
+// toolArgString یک آرگومان رشته‌ای از فراخوانی ابزار (خالی اگر نبود/بدخراب).
+func toolArgString(call apiToolCall, key string) string {
+	args := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+		return ""
+	}
+	s, _ := args[key].(string)
+	return strings.TrimSpace(s)
 }
 
 // runParallelSegment یک سگمنت فقط‌خواندنی را با حداکثر parallelToolLimit()

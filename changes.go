@@ -432,6 +432,10 @@ func (a *App) currentConvID() string {
 // نوشتن → ثبت رکورد (تغییر + اثر انگشت) → رویداد UI.
 // اگر کاربر رد کند، رکوردِ «ردشده» ثبت می‌شود و خطای مناسب به مدل برمی‌گردد.
 func (a *App) writeFileWithConfirm(ctx context.Context, rel, afterContent string, intent writeIntent) (string, bool) {
+	// یک رد در همین دور، بقیهٔ نوشتن‌ها را متوقف می‌کند (roundreject.go).
+	if msg := skipWriteAfterRoundReject(ctx, rel); msg != "" {
+		return msg, false
+	}
 	p, err := a.resolveWorkspacePath(rel)
 	if err != nil {
 		return "ERROR: " + err.Error(), false
@@ -484,7 +488,8 @@ func (a *App) writeFileWithConfirm(ctx context.Context, rel, afterContent string
 
 	if !a.requestFileConfirm(ctx, &preview) {
 		a.recordRejectedChange(preview)
-		return "ERROR: the user REJECTED this change to '" + rel + "'. Ask them why or propose a different approach. Do NOT retry the same write immediately.", false
+		noteRoundRejectedWrite(ctx, rel)
+		return "ERROR: the user REJECTED this change to '" + rel + "'. No other file change of this batch will be executed either. Do NOT retry the same write immediately: first ask the user why they rejected it and wait for their answer, then propose the corrected approach.", false
 	}
 
 	// نقطه‌ی بازگشت پروژه (B): پیش از اولین تغییر واقعیِ نوبت — پس از تأیید
@@ -543,6 +548,9 @@ func (a *App) writeFileWithConfirm(ctx context.Context, rel, afterContent string
 
 // movePathWithConfirm جابه‌جایی/تغییرنام با تأیید و بکاپ.
 func (a *App) movePathWithConfirm(ctx context.Context, from, to string) (string, bool) {
+	if msg := skipWriteAfterRoundReject(ctx, from+" → "+to); msg != "" {
+		return msg, false
+	}
 	src, err := a.resolveWorkspacePath(from)
 	if err != nil {
 		return "ERROR: " + err.Error(), false
@@ -580,7 +588,8 @@ func (a *App) movePathWithConfirm(ctx context.Context, from, to string) (string,
 
 	if !a.requestFileConfirm(ctx, &preview) {
 		a.recordRejectedChange(preview)
-		return "ERROR: the user REJECTED moving '" + from + "' to '" + to + "'.", false
+		noteRoundRejectedWrite(ctx, from+" → "+to)
+		return "ERROR: the user REJECTED moving '" + from + "' to '" + to + "'. No other file change of this batch will be executed either. Ask the user why before proposing anything else.", false
 	}
 	a.ensureTurnCheckpoint(ctx)
 	backupName, berr := a.backupOriginal(src)
@@ -615,6 +624,9 @@ func (a *App) movePathWithConfirm(ctx context.Context, from, to string) (string,
 
 // deletePathWithConfirm حذف با تأیید و بکاپ (حتی برای پوشه‌ی خالی).
 func (a *App) deletePathWithConfirm(ctx context.Context, rel string) (string, bool) {
+	if msg := skipWriteAfterRoundReject(ctx, rel); msg != "" {
+		return msg, false
+	}
 	p, err := a.resolveWorkspacePath(rel)
 	if err != nil {
 		return "ERROR: " + err.Error(), false
@@ -660,7 +672,8 @@ func (a *App) deletePathWithConfirm(ctx context.Context, rel string) (string, bo
 
 	if !a.requestFileConfirm(ctx, &preview) {
 		a.recordRejectedChange(preview)
-		return "ERROR: the user REJECTED deleting '" + rel + "'.", false
+		noteRoundRejectedWrite(ctx, rel)
+		return "ERROR: the user REJECTED deleting '" + rel + "'. No other file change of this batch will be executed either. Ask the user why before proposing anything else.", false
 	}
 	// نقطه‌ی بازگشت پروژه (B) — پس از تأیید کاربر، پیش از حذف.
 	a.ensureTurnCheckpoint(ctx)
